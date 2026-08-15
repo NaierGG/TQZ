@@ -13,6 +13,10 @@ import {
   type Side,
   type TradeSide,
 } from "../../lib/game";
+import {
+  chartHistory,
+  FUTURE_CANDLE_COUNT,
+} from "../../lib/chart-view";
 
 type Tab = "PLAY" | "RANK" | "STATS" | "PROFILE";
 type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "REVEALING" | "RESULT" | "ERROR";
@@ -231,8 +235,20 @@ export function BlindChartApp() {
 
   const displayedCandles = useMemo(() => {
     if (!challenge) return [];
-    return [...challenge.candles, ...(result?.future.slice(0, revealed) || [])];
-  }, [challenge, result, revealed]);
+    const useAnalysisHistory = analysisMode && phase === "CHOOSING";
+    return [
+      ...chartHistory(challenge.candles, useAnalysisHistory),
+      ...(result?.future.slice(0, revealed) || []),
+    ];
+  }, [analysisMode, challenge, phase, result, revealed]);
+
+  const displayedHistoryCount = useMemo(() => {
+    if (!challenge) return 0;
+    return chartHistory(
+      challenge.candles,
+      analysisMode && phase === "CHOOSING",
+    ).length;
+  }, [analysisMode, challenge, phase]);
 
   const timerProgress = Math.max(0, Math.min(1, remainingMs / 5000));
 
@@ -271,13 +287,16 @@ export function BlindChartApp() {
                 {challenge ? (
                   <CandleChart
                     candles={displayedCandles}
+                    historyCount={displayedHistoryCount}
+                    futureCount={FUTURE_CANDLE_COUNT}
                     interactive={analysisMode && phase === "CHOOSING"}
                     showBarriers={phase === "REVEALING" || phase === "RESULT"}
                     barrierPct={result?.barrierPct}
                     hitIndex={result?.hitIndex}
-                    onAnalysisMode={() => {
+                    onAnalysisModeChange={(active) => {
                       if (phaseRef.current !== "CHOOSING") return;
-                      setAnalysisMode(true);
+                      setAnalysisMode(active);
+                      if (!active) return;
                       fetch("/api/events", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },

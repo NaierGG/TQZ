@@ -185,7 +185,7 @@ a:focus-visible {
 
 .play-screen {
   display: grid;
-  grid-template-rows: 29px minmax(260px, 1fr) auto;
+  grid-template-rows: 29px clamp(320px, 46dvh, 420px) minmax(0, 1fr);
   height: 100%;
   padding: 5px 15px 11px;
   transition: transform .22s ease, opacity .18s ease;
@@ -237,6 +237,7 @@ a:focus-visible {
 }
 
 .chart-shell { position: relative; touch-action: pan-y; user-select: none; }
+.chart-shell.can-analyze,
 .chart-shell.is-interactive { touch-action: none; }
 .chart-canvas { position: relative; z-index: 1; }
 
@@ -244,7 +245,7 @@ a:focus-visible {
   position: absolute;
   z-index: 2;
   top: 9%;
-  right: 15.4%;
+  right: var(--cutline-right, 15.4%);
   bottom: 9%;
   width: 1px;
   background: linear-gradient(transparent, rgba(217,255,67,.38) 25%, rgba(217,255,67,.38) 75%, transparent);
@@ -602,7 +603,7 @@ a:focus-visible {
 
 @media (max-height: 710px) {
   .phone-app { grid-template-rows: 55px minmax(0,1fr) 58px; }
-  .play-screen { grid-template-rows: 23px minmax(220px,1fr) auto; padding-top: 2px; }
+  .play-screen { grid-template-rows: 23px clamp(290px, 44dvh, 330px) minmax(0,1fr); padding-top: 2px; }
   .choice-button { min-height: 49px; }
   .decision-zone { padding-top: 9px; }
   .swipe-next { padding-top: 5px; }

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEMO_CHALLENGES, makeDemoChallenge, wilderAtr } from "../lib/demo-challenges";
+import {
+  chartCutlineRight,
+  chartHistory,
+  chartLogicalRange,
+  revealedHitIndex,
+} from "../lib/chart-view";
 import { levelForXp, weekStartUtc, xpForCorrect } from "../lib/game";
 
 test("normalizes every blind window to a 100 close", () => {
@@ -52,4 +58,20 @@ test("uses Monday 00:00 UTC for weekly scoring", () => {
 
 test("demo generation is deterministic", () => {
   assert.deepEqual(makeDemoChallenge(17), makeDemoChallenge(17));
+});
+
+test("uses 50 candles for play and all 80 candles for hold analysis", () => {
+  const challenge = makeDemoChallenge(7);
+  const playHistory = chartHistory(challenge.visible, false);
+  const analysisHistory = chartHistory(challenge.visible, true);
+
+  assert.equal(playHistory.length, 50);
+  assert.equal(analysisHistory.length, 80);
+  assert.equal(playHistory.at(-1)?.i, analysisHistory.at(-1)?.i);
+});
+
+test("reserves 15 future slots and indexes a revealed hit after visible history", () => {
+  assert.deepEqual(chartLogicalRange(50, 15), { from: -2, to: 66 });
+  assert.equal(revealedHitIndex(50, 4), 54);
+  assert.ok(chartCutlineRight(50, 15) > chartCutlineRight(80, 15));
 });
