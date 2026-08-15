@@ -43,4 +43,3 @@ python scripts/import_challenges.py https://example.com \
   outputs/challenges.jsonl outputs/challenges.manifest.json \
   --token "$CHALLENGE_IMPORT_TOKEN" --activate
 ```
-

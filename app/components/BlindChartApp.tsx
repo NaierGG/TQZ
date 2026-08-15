@@ -1,0 +1,524 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CandleChart } from "./CandleChart";
+import {
+  emptyStats,
+  levelForXp,
+  type ChallengeResult,
+  type LeaderboardRow,
+  type PlayerProfile,
+  type PlayerStats,
+  type PreparedChallenge,
+  type Side,
+  type TradeSide,
+} from "../../lib/game";
+import {
+  chartHistory,
+  FUTURE_CANDLE_COUNT,
+} from "../../lib/chart-view";
+
+type Tab = "PLAY" | "RANK" | "STATS" | "PROFILE";
+type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "REVEALING" | "RESULT" | "ERROR";
+
+const DEFAULT_PROFILE: PlayerProfile = {
+  id: "",
+  handle: "player_guest",
+  isGuest: true,
+  totalXp: 0,
+  level: 1,
+  currentStreak: 0,
+  longestStreak: 0,
+  skillBand: "NORMAL",
+  achievements: [],
+};
+
+export function BlindChartApp() {
+  const [tab, setTab] = useState<Tab>("PLAY");
+  const [phase, setPhase] = useState<Phase>("LOADING");
+  const [challenge, setChallenge] = useState<PreparedChallenge | null>(null);
+  const [expiresAt, setExpiresAt] = useState(0);
+  const [remainingMs, setRemainingMs] = useState(5000);
+  const [choice, setChoice] = useState<Side | null>(null);
+  const [result, setResult] = useState<(ChallengeResult & { stats?: PlayerStats }) | null>(null);
+  const [revealed, setRevealed] = useState(0);
+  const [analysisMode, setAnalysisMode] = useState(false);
+  const [profile, setProfile] = useState<PlayerProfile>(DEFAULT_PROFILE);
+  const [stats, setStats] = useState<PlayerStats>(emptyStats());
+  const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
+  const [rankIsGuest, setRankIsGuest] = useState(true);
+  const [error, setError] = useState("");
+  const [cardMotion, setCardMotion] = useState("");
+  const phaseRef = useRef<Phase>(phase);
+  const attemptRef = useRef<string | null>(null);
+  const touchStartRef = useRef(0);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  const loadPlayer = useCallback(async () => {
+    const [profileResponse, statsResponse] = await Promise.all([
+      fetch("/api/profile"),
+      fetch("/api/stats"),
+    ]);
+    if (profileResponse.ok) setProfile(await profileResponse.json());
+    if (statsResponse.ok) setStats(await statsResponse.json());
+  }, []);
+
+  const loadChallenge = useCallback(async () => {
+    setPhase("LOADING");
+    phaseRef.current = "LOADING";
+    setError("");
+    setChoice(null);
+    setResult(null);
+    setRevealed(0);
+    setAnalysisMode(false);
+    setRemainingMs(5000);
+    try {
+      const preparedResponse = await fetch("/api/challenges/prepare", { method: "POST" });
+      if (!preparedResponse.ok) throw new Error((await preparedResponse.json()).error);
+      const prepared = (await preparedResponse.json()) as PreparedChallenge;
+      setChallenge(prepared);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const startResponse = await fetch(`/api/challenges/${prepared.token}/start`, {
+        method: "POST",
+      });
+      if (!startResponse.ok) throw new Error((await startResponse.json()).error);
+      const started = (await startResponse.json()) as { attemptId: string; expiresAt: number };
+      attemptRef.current = started.attemptId;
+      setExpiresAt(started.expiresAt);
+      setRemainingMs(Math.max(0, started.expiresAt - Date.now()));
+      phaseRef.current = "CHOOSING";
+      setPhase("CHOOSING");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The next chart could not be loaded.");
+      phaseRef.current = "ERROR";
+      setPhase("ERROR");
+    }
+  }, []);
+
+  useEffect(() => {
+    const startup = window.setTimeout(() => {
+      loadPlayer().catch(() => undefined);
+      loadChallenge();
+    }, 0);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+    return () => window.clearTimeout(startup);
+  }, [loadChallenge, loadPlayer]);
+
+  const submitChoice = useCallback(async (nextChoice: Side) => {
+    if (phaseRef.current !== "CHOOSING" || !attemptRef.current) return;
+    phaseRef.current = "SUBMITTING";
+    setPhase("SUBMITTING");
+    setChoice(nextChoice);
+    setAnalysisMode(false);
+    if (navigator.vibrate && nextChoice !== "TIMEOUT") navigator.vibrate(18);
+    try {
+      const response = await fetch(`/api/attempts/${attemptRef.current}/answer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ choice: nextChoice }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const scored = (await response.json()) as ChallengeResult & { stats?: PlayerStats };
+      setResult(scored);
+      if (scored.stats) setStats(scored.stats);
+      setProfile((current) => ({
+        ...current,
+        totalXp: scored.totalXp,
+        level: levelForXp(scored.totalXp),
+        currentStreak: scored.streak,
+        longestStreak: Math.max(current.longestStreak, scored.streak),
+      }));
+      setRevealed(0);
+      phaseRef.current = "REVEALING";
+      setPhase("REVEALING");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Your call could not be scored.");
+      phaseRef.current = "ERROR";
+      setPhase("ERROR");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (phase !== "CHOOSING" || !expiresAt) return;
+    const timer = setInterval(() => {
+      const next = Math.max(0, expiresAt - Date.now());
+      setRemainingMs(next);
+      if (next <= 0) {
+        clearInterval(timer);
+        submitChoice("TIMEOUT");
+      }
+    }, 40);
+    return () => clearInterval(timer);
+  }, [expiresAt, phase, submitChoice]);
+
+  useEffect(() => {
+    if (phase !== "REVEALING" || !result) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = setInterval(() => {
+      setRevealed((current) => {
+        const next = Math.min(current + 1, result.future.length);
+        if (next === result.future.length) {
+          clearInterval(timer);
+          setTimeout(() => {
+            phaseRef.current = "RESULT";
+            setPhase("RESULT");
+            navigator.vibrate?.(result.outcome === "CORRECT" ? [25, 35, 35] : 35);
+            fetch("/api/events", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: "reveal_completed" }),
+            }).catch(() => undefined);
+          }, reduceMotion ? 0 : 180);
+        }
+        return next;
+      });
+    }, reduceMotion ? 18 : 100);
+    return () => clearInterval(timer);
+  }, [phase, result]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (tab !== "PLAY") return;
+      if (event.key.toLowerCase() === "b") submitChoice("BUY");
+      if (event.key.toLowerCase() === "s") submitChoice("SELL");
+      if ((event.key === "ArrowUp" || event.key === " ") && phaseRef.current === "RESULT") {
+        event.preventDefault();
+        nextChart();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  useEffect(() => {
+    if (tab === "RANK") {
+      fetch("/api/rank")
+        .then((response) => response.json())
+        .then((data) => {
+          setLeaderboard(data.rows || []);
+          setRankIsGuest(Boolean(data.isGuest));
+        })
+        .catch(() => undefined);
+    }
+    if (tab === "STATS") fetch("/api/stats").then((r) => r.json()).then(setStats).catch(() => undefined);
+    if (tab === "PROFILE") fetch("/api/profile").then((r) => r.json()).then(setProfile).catch(() => undefined);
+  }, [tab]);
+
+  function nextChart() {
+    if (phaseRef.current !== "RESULT") return;
+    setCardMotion("is-exiting");
+    fetch("/api/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "next_swipe" }),
+    }).catch(() => undefined);
+    setTimeout(() => {
+      setCardMotion("is-entering");
+      loadChallenge();
+      setTimeout(() => setCardMotion(""), 260);
+    }, 180);
+  }
+
+  function touchStart(event: React.TouchEvent) {
+    touchStartRef.current = event.touches[0]?.clientY || 0;
+  }
+
+  function touchEnd(event: React.TouchEvent) {
+    const end = event.changedTouches[0]?.clientY || 0;
+    if (touchStartRef.current - end > 54) nextChart();
+  }
+
+  const displayedCandles = useMemo(() => {
+    if (!challenge) return [];
+    const useAnalysisHistory = analysisMode && phase === "CHOOSING";
+    return [
+      ...chartHistory(challenge.candles, useAnalysisHistory),
+      ...(result?.future.slice(0, revealed) || []),
+    ];
+  }, [analysisMode, challenge, phase, result, revealed]);
+
+  const displayedHistoryCount = useMemo(() => {
+    if (!challenge) return 0;
+    return chartHistory(
+      challenge.candles,
+      analysisMode && phase === "CHOOSING",
+    ).length;
+  }, [analysisMode, challenge, phase]);
+
+  const timerProgress = Math.max(0, Math.min(1, remainingMs / 5000));
+
+  return (
+    <main className="app-stage">
+      <div className="ambient ambient-one" />
+      <div className="ambient ambient-two" />
+      <section className="phone-app" aria-label="Blind Chart game">
+        <header className="topbar">
+          <button className="brand" onClick={() => setTab("PLAY")} aria-label="Blind Chart play">
+            <span className="brand-mark"><i /><i /><i /></span>
+            <span>BLIND<em>/</em>CHART</span>
+          </button>
+          <div className="hud" aria-label="Player progress">
+            <span className="hud-streak"><i>◆</i> {profile.currentStreak}</span>
+            <span className="hud-level">LV.{profile.level}</span>
+          </div>
+        </header>
+
+        <div className="content-area">
+          {tab === "PLAY" ? (
+            <section
+              className={`play-screen ${cardMotion}`}
+              onTouchStart={touchStart}
+              onTouchEnd={touchEnd}
+              aria-live="polite"
+            >
+              <div className="play-kicker">
+                <span>ROUND {String(stats.played + 1).padStart(2, "0")}</span>
+                <span className={`live-dot ${phase === "CHOOSING" ? "is-live" : ""}`}>
+                  <i /> {phase === "CHOOSING" ? "LIVE" : phase === "REVEALING" ? "REVEAL" : "BLIND"}
+                </span>
+              </div>
+
+              <div className="chart-card">
+                {challenge ? (
+                  <CandleChart
+                    candles={displayedCandles}
+                    historyCount={displayedHistoryCount}
+                    futureCount={FUTURE_CANDLE_COUNT}
+                    interactive={analysisMode && phase === "CHOOSING"}
+                    showBarriers={phase === "REVEALING" || phase === "RESULT"}
+                    barrierPct={result?.barrierPct}
+                    hitIndex={result?.hitIndex}
+                    onAnalysisModeChange={(active) => {
+                      if (phaseRef.current !== "CHOOSING") return;
+                      setAnalysisMode(active);
+                      if (!active) return;
+                      fetch("/api/events", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ name: "analysis_mode_used" }),
+                      }).catch(() => undefined);
+                    }}
+                  />
+                ) : (
+                  <ChartSkeleton />
+                )}
+
+                {phase === "LOADING" ? (
+                  <div className="chart-state"><span className="loader" /> LOADING NEXT CHART</div>
+                ) : null}
+                {phase === "ERROR" ? (
+                  <div className="chart-state error-state">
+                    <strong>CONNECTION LOST</strong>
+                    <span>{error}</span>
+                    <button onClick={loadChallenge}>TRY AGAIN</button>
+                  </div>
+                ) : null}
+                {phase === "RESULT" && result ? <ResultOverlay result={result} /> : null}
+              </div>
+
+              <div className="decision-zone">
+                <div className="timer-row">
+                  <span className="question">
+                    {phase === "RESULT" ? "The move is locked." : phase === "REVEALING" ? "Watch the move." : "What happens next?"}
+                  </span>
+                  <span className={`timer-number ${remainingMs < 1500 && phase === "CHOOSING" ? "is-urgent" : ""}`}>
+                    {phase === "CHOOSING" ? (remainingMs / 1000).toFixed(1) : "—"}
+                  </span>
+                </div>
+                <div className="timer-track" aria-hidden="true">
+                  <span style={{ transform: `scaleX(${phase === "CHOOSING" ? timerProgress : 0})` }} />
+                </div>
+
+                <div className="choice-grid">
+                  <ChoiceButton
+                    side="BUY"
+                    disabled={phase !== "CHOOSING"}
+                    selected={choice === "BUY"}
+                    onChoose={submitChoice}
+                  />
+                  <ChoiceButton
+                    side="SELL"
+                    disabled={phase !== "CHOOSING"}
+                    selected={choice === "SELL"}
+                    onChoose={submitChoice}
+                  />
+                </div>
+                <button
+                  className={`swipe-next ${phase === "RESULT" ? "is-ready" : ""}`}
+                  onClick={nextChart}
+                  disabled={phase !== "RESULT"}
+                >
+                  <span>↑</span> SWIPE FOR NEXT
+                </button>
+              </div>
+            </section>
+          ) : null}
+          {tab === "RANK" ? <RankScreen rows={leaderboard} isGuest={rankIsGuest} /> : null}
+          {tab === "STATS" ? <StatsScreen stats={stats} /> : null}
+          {tab === "PROFILE" ? <ProfileScreen profile={profile} /> : null}
+        </div>
+
+        <nav className="tabbar" aria-label="Main navigation">
+          {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item) => (
+            <button
+              key={item}
+              className={tab === item ? "is-active" : ""}
+              onClick={() => setTab(item)}
+              aria-current={tab === item ? "page" : undefined}
+            >
+              <span className={`nav-glyph nav-${item.toLowerCase()}`} />
+              {item}
+            </button>
+          ))}
+        </nav>
+      </section>
+    </main>
+  );
+}
+
+function ChoiceButton({
+  side,
+  disabled,
+  selected,
+  onChoose,
+}: {
+  side: TradeSide;
+  disabled: boolean;
+  selected: boolean;
+  onChoose: (side: TradeSide) => void;
+}) {
+  return (
+    <button
+      className={`choice-button ${side.toLowerCase()} ${selected ? "is-selected" : ""}`}
+      onClick={() => onChoose(side)}
+      disabled={disabled}
+      aria-label={`${side}. Keyboard shortcut ${side === "BUY" ? "B" : "S"}`}
+    >
+      <span className="choice-arrow">{side === "BUY" ? "↗" : "↘"}</span>
+      <span><strong>{side}</strong><small>{side === "BUY" ? "GO LONG" : "GO SHORT"}</small></span>
+      <kbd>{side[0]}</kbd>
+    </button>
+  );
+}
+
+function ResultOverlay({ result }: { result: ChallengeResult }) {
+  const tone = result.outcome === "CORRECT" ? "correct" : result.outcome === "TIMEOUT" ? "timeout" : "wrong";
+  const title = result.outcome === "TIMEOUT" ? "TIME'S UP" : result.outcome;
+  return (
+    <div className={`result-overlay ${tone}`} role="status">
+      <div className="result-symbol">{result.outcome === "CORRECT" ? "✓" : result.outcome === "TIMEOUT" ? "⌛" : "×"}</div>
+      <div className="result-copy">
+        <span>{result.difficulty} CALL</span>
+        <strong>{title}</strong>
+      </div>
+      <div className="result-metrics">
+        <div><span>P&amp;L</span><strong>{result.pnlPct === null ? "—" : `${result.pnlPct > 0 ? "+" : ""}${result.pnlPct.toFixed(2)}%`}</strong></div>
+        <div><span>STREAK</span><strong>◆ {result.streak}</strong></div>
+        <div><span>XP</span><strong>+{result.xpAwarded}</strong></div>
+      </div>
+    </div>
+  );
+}
+
+function ChartSkeleton() {
+  return <div className="chart-skeleton"><i /><i /><i /><i /><i /><i /><i /></div>;
+}
+
+function RankScreen({ rows, isGuest }: { rows: LeaderboardRow[]; isGuest: boolean }) {
+  const podium = rows.slice(0, 3);
+  return (
+    <section className="panel-screen">
+      <div className="screen-heading"><span>COMPETE</span><h1>Weekly rank</h1><p>XP resets every Monday at 00:00 UTC.</p></div>
+      <div className="podium">
+        {[podium[1], podium[0], podium[2]].map((row, index) => row ? (
+          <div key={row.handle} className={`podium-player podium-${[2, 1, 3][index]}`}>
+            <div className="avatar">{row.handle.slice(0, 2).toUpperCase()}</div>
+            <strong>{row.handle}</strong><span>{row.weeklyXp.toLocaleString()} XP</span><i>{[2, 1, 3][index]}</i>
+          </div>
+        ) : null)}
+      </div>
+      <div className="rank-list">
+        {rows.slice(3).map((row) => (
+          <div className={row.isCurrentUser ? "is-you" : ""} key={`${row.rank}-${row.handle}`}>
+            <span className="rank-number">{String(row.rank).padStart(2, "0")}</span>
+            <span className="rank-avatar">{row.handle[0].toUpperCase()}</span>
+            <strong>{row.handle}{row.isCurrentUser ? <small>YOU</small> : null}</strong>
+            <span className="rank-streak">◆ {row.streak}</span>
+            <b>{row.weeklyXp.toLocaleString()}</b>
+          </div>
+        ))}
+      </div>
+      {isGuest ? <div className="guest-banner"><span>◈</span><div><strong>Keep your place</strong><p>Secure your guest streak to join the weekly board.</p></div><a href="/signin-with-chatgpt?return_to=%2F">SAVE</a></div> : null}
+    </section>
+  );
+}
+
+function StatsScreen({ stats }: { stats: PlayerStats }) {
+  return (
+    <section className="panel-screen">
+      <div className="screen-heading"><span>PERFORMANCE</span><h1>Your edge</h1><p>Every call, including timeouts, shapes your accuracy.</p></div>
+      <div className="accuracy-hero">
+        <div className="accuracy-ring" style={{ "--accuracy": `${stats.accuracy * 3.6}deg` } as React.CSSProperties}>
+          <div><strong>{stats.accuracy.toFixed(1)}<small>%</small></strong><span>ACCURACY</span></div>
+        </div>
+        <div className="side-split">
+          <div><span className="buy-dot" /> BUY<strong>{stats.buyAccuracy.toFixed(0)}%</strong></div>
+          <div><span className="sell-dot" /> SELL<strong>{stats.sellAccuracy.toFixed(0)}%</strong></div>
+        </div>
+      </div>
+      <div className="stat-grid">
+        <div><span>PLAYED</span><strong>{stats.played.toLocaleString()}</strong><small>ALL TIME</small></div>
+        <div><span>BEST STREAK</span><strong>◆ {stats.longestStreak}</strong><small>PERSONAL BEST</small></div>
+        <div><span>CORRECT</span><strong>{stats.correct}</strong><small>LOCKED CALLS</small></div>
+        <div><span>TIMEOUTS</span><strong>{stats.timeouts}</strong><small>5 SEC LIMIT</small></div>
+      </div>
+      <div className="difficulty-card">
+        <div className="section-label"><span>DIFFICULTY</span><span>ACCURACY</span></div>
+        {Object.entries(stats.byDifficulty).map(([difficulty, data]) => (
+          <div className="difficulty-row" key={difficulty}>
+            <strong>{difficulty}</strong><span><i style={{ width: `${data.accuracy}%` }} /></span><b>{data.played ? `${data.accuracy.toFixed(0)}%` : "—"}</b>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ProfileScreen({ profile }: { profile: PlayerProfile }) {
+  const progress = profile.totalXp % 1000;
+  return (
+    <section className="panel-screen profile-screen">
+      <div className="profile-identity">
+        <div className="profile-avatar"><span>{profile.handle.slice(0, 2).toUpperCase()}</span><i /></div>
+        <div><span>{profile.isGuest ? "GUEST PLAYER" : "VERIFIED PLAYER"}</span><h1>@{profile.handle}</h1><p>BLIND SINCE 2026</p></div>
+      </div>
+      <div className="level-card">
+        <div><span>CURRENT LEVEL</span><strong>LV.{profile.level}</strong></div>
+        <div className="level-progress"><span><i style={{ width: `${progress / 10}%` }} /></span><small>{progress} / 1,000 XP</small></div>
+      </div>
+      {profile.isGuest ? (
+        <a className="save-profile" href="/signin-with-chatgpt?return_to=%2F"><span>◈</span><div><strong>Secure this profile</strong><small>Keep your XP, streaks, and rank on every device.</small></div><b>→</b></a>
+      ) : null}
+      <div className="achievement-section">
+        <div className="section-label"><span>ACHIEVEMENTS</span><span>{profile.achievements.filter((a) => a.unlocked).length}/{profile.achievements.length}</span></div>
+        <div className="achievement-grid">
+          {profile.achievements.map((achievement, index) => (
+            <div className={achievement.unlocked ? "is-unlocked" : ""} key={achievement.name}>
+              <span>{["◇", "◆", "△", "◎"][index % 4]}</span><strong>{achievement.name}</strong><small>{achievement.detail}</small>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="about-card">
+        <strong>About Blind Chart</strong>
+        <p>Real historical Binance Spot market data, normalized and anonymized for pattern practice. Not financial advice. No trades are placed.</p>
+        <div><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a><span>•</span><a href="https://github.com/binance/binance-public-data" target="_blank" rel="noreferrer">Market data source</a></div>
+      </div>
+    </section>
+  );
+}
