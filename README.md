@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-The local Cloudflare D1 binding seeds a deterministic challenge bank and a demo weekly leaderboard on first use. Product state is stored in D1, while the service worker caches only the application shell.
+Product state and the active historical challenge dataset are stored in D1, while the service worker caches only the application shell. A blank local database reports that real market challenges are being prepared until a generated dataset is imported.
 
 ## Quality checks
 
@@ -20,10 +20,26 @@ npm run lint
 
 ## Historical challenge generation
 
-Download Binance Spot monthly kline archives, install `scripts/requirements.txt`, and run:
+Download and checksum-verify the Binance Spot monthly kline archives, then generate the balanced challenge bank:
 
 ```bash
-python scripts/generate_challenges.py /path/to/archives data/challenges.jsonl --limit 50000
+python scripts/download_binance_data.py outputs/binance --start 2020-01 --top-assets 25
+python scripts/generate_challenges.py outputs/binance outputs/challenges.jsonl \
+  --download-manifest outputs/binance/download-manifest.json --limit 5000
 ```
 
-The generator validates OHLC rows, computes Wilder ATR(14), rejects ambiguous/no-hit windows, normalizes the entry close to 100, assigns bootstrap difficulty, and balances the output. `privateSource` must be imported into a private table or removed before any public API response.
+The downloader ranks active Spot USDT assets by median daily quote volume, verifies every official SHA-256 checksum, and records the fixed 25-symbol allowlist. The generator normalizes timestamp units, rejects gaps and invalid OHLC rows, computes Wilder ATR(14), removes ambiguous/no-hit windows, normalizes entry close to 100, assigns bootstrap difficulty, and balances the four intervals and BUY/SELL outcomes. Import is performed through the temporary protected dataset route; source metadata never appears in public challenge responses.
+
+Before deployment, validate all 5,000 records with the same rules used by the import API:
+
+```bash
+npx tsx scripts/validate_challenges.ts outputs/challenges.jsonl outputs/challenges.manifest.json
+```
+
+Set a temporary `CHALLENGE_IMPORT_TOKEN` on the deployment, upload idempotent batches of 25, activate only after the server-side count and balance checks pass, then remove the token:
+
+```bash
+python scripts/import_challenges.py https://example.com \
+  outputs/challenges.jsonl outputs/challenges.manifest.json \
+  --token "$CHALLENGE_IMPORT_TOKEN" --activate
+```

@@ -13,7 +13,13 @@ import {
   type PlayerStats,
   type Side,
 } from "../lib/game";
-import { DEMO_CHALLENGES } from "../lib/demo-challenges";
+import {
+  DATASET_INTERVALS,
+  validateChallengeImport,
+  validateDatasetDescriptor,
+  type ChallengeDatasetDescriptor,
+  type ChallengeImportRecord,
+} from "../lib/challenge-dataset";
 
 const GUEST_COOKIE = "blind_chart_guest";
 let schemaPromise: Promise<void> | null = null;
@@ -28,6 +34,7 @@ type Actor = {
 
 type ChallengeRow = {
   id: string;
+  dataset_id: string;
   visible_json: string;
   future_json: string;
   correct_side: "BUY" | "SELL";
@@ -56,14 +63,37 @@ export async function ensureGameDatabase() {
         skill_band TEXT NOT NULL DEFAULT 'NORMAL',
         created_at INTEGER NOT NULL
       )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS challenge_datasets (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        expected_count INTEGER NOT NULL,
+        cutoff_month TEXT NOT NULL,
+        allowlist_json TEXT NOT NULL,
+        manifest_sha256 TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        activated_at INTEGER
+      )`),
       db.prepare(`CREATE TABLE IF NOT EXISTS challenges (
         id TEXT PRIMARY KEY,
+        dataset_id TEXT NOT NULL DEFAULT 'synthetic-v1',
         visible_json TEXT NOT NULL,
         future_json TEXT NOT NULL,
         correct_side TEXT NOT NULL,
         difficulty TEXT NOT NULL,
         barrier_pct REAL NOT NULL,
         hit_index INTEGER NOT NULL
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS challenge_sources (
+        challenge_id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        interval TEXT NOT NULL,
+        open_time_ms INTEGER NOT NULL
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS challenge_source_files (
+        challenge_id TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        PRIMARY KEY (challenge_id, file_name)
       )`),
       db.prepare(`CREATE TABLE IF NOT EXISTS attempts (
         id TEXT PRIMARY KEY,
@@ -96,59 +126,9 @@ export async function ensureGameDatabase() {
       )`),
       db.prepare("CREATE INDEX IF NOT EXISTS attempts_user_idx ON attempts(user_id, resolved_at)"),
       db.prepare("CREATE INDEX IF NOT EXISTS attempts_challenge_idx ON attempts(user_id, challenge_id)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS challenges_dataset_difficulty_idx ON challenges(dataset_id, difficulty)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS challenge_sources_interval_idx ON challenge_sources(interval, challenge_id)"),
     ]);
-
-    const count = await db
-      .prepare("SELECT COUNT(*) AS count FROM challenges")
-      .first<{ count: number }>();
-    if (!count?.count) {
-      const inserts = DEMO_CHALLENGES.map((challenge) =>
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO challenges
-            (id, visible_json, future_json, correct_side, difficulty, barrier_pct, hit_index)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            challenge.id,
-            JSON.stringify(challenge.visible),
-            JSON.stringify(challenge.future),
-            challenge.correctSide,
-            challenge.difficulty,
-            challenge.barrierPct,
-            challenge.hitIndex,
-          ),
-      );
-      await db.batch(inserts);
-    }
-
-    const demoPlayers = [
-      ["demo-ava", "ava.candles", 8340, 14],
-      ["demo-ken", "wickhunter", 7820, 9],
-      ["demo-nova", "novaflow", 7160, 22],
-      ["demo-mika", "mika.moves", 6490, 7],
-      ["demo-orbit", "orbitline", 5880, 12],
-      ["demo-lio", "lio.breaks", 5410, 6],
-      ["demo-sora", "sora.calls", 4970, 18],
-    ] as const;
-    const monday = weekStartUtc();
-    await db.batch(
-      demoPlayers.flatMap(([id, handle, xp, streak]) => [
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO profiles
-            (id, handle, is_guest, total_xp, current_streak, longest_streak, skill_band, created_at)
-            VALUES (?, ?, 0, ?, ?, ?, 'HARD', ?)`,
-          )
-          .bind(id, handle, xp * 3, streak, streak + 4, Date.now()),
-        db
-          .prepare(
-            `INSERT OR REPLACE INTO weekly_scores (user_id, week_start, xp)
-            VALUES (?, ?, ?)`,
-          )
-          .bind(id, monday, xp),
-      ]),
-    );
   })().catch((error) => {
     schemaPromise = null;
     throw error;
@@ -269,6 +249,7 @@ export async function prepareChallenge(actor: Actor) {
     .prepare(
       `SELECT a.id AS token, c.* FROM attempts a
        JOIN challenges c ON c.id = a.challenge_id
+       JOIN challenge_datasets d ON d.id = c.dataset_id AND d.status = 'ACTIVE'
        WHERE a.user_id = ? AND a.status IN ('PREPARED', 'STARTED')
        ORDER BY a.prepared_at DESC LIMIT 1`,
     )
@@ -290,6 +271,7 @@ export async function prepareChallenge(actor: Actor) {
   const challenge = await db
     .prepare(
       `SELECT c.* FROM challenges c
+       JOIN challenge_datasets d ON d.id = c.dataset_id AND d.status = 'ACTIVE'
        WHERE NOT EXISTS (
          SELECT 1 FROM attempts a WHERE a.user_id = ? AND a.challenge_id = c.id
        )
@@ -300,8 +282,14 @@ export async function prepareChallenge(actor: Actor) {
     .first<ChallengeRow>();
   const selected =
     challenge ||
-    (await db.prepare("SELECT * FROM challenges ORDER BY RANDOM() LIMIT 1").first<ChallengeRow>());
-  if (!selected) throw new Error("No chart challenges are available.");
+    (await db
+      .prepare(
+        `SELECT c.* FROM challenges c
+         JOIN challenge_datasets d ON d.id = c.dataset_id AND d.status = 'ACTIVE'
+         ORDER BY RANDOM() LIMIT 1`,
+      )
+      .first<ChallengeRow>());
+  if (!selected) throw new Error("Real market challenges are being prepared.");
 
   const token = crypto.randomUUID();
   await db
@@ -419,6 +407,252 @@ export async function answerChallenge(actor: Actor, attemptId: string, choice: S
     outcome,
   });
   return { ...result, stats: await getStats(actor.id) };
+}
+
+export function assertChallengeImportAuthorized(request: Request) {
+  const importToken = (env as unknown as { CHALLENGE_IMPORT_TOKEN?: string })
+    .CHALLENGE_IMPORT_TOKEN;
+  if (!importToken) throw new Error("IMPORT_DISABLED");
+  if (request.headers.get("authorization") !== `Bearer ${importToken}`) {
+    throw new Error("IMPORT_UNAUTHORIZED");
+  }
+}
+
+export async function importChallengeBatch(
+  dataset: ChallengeDatasetDescriptor,
+  challenges: ChallengeImportRecord[],
+) {
+  validateDatasetDescriptor(dataset);
+  if (!Array.isArray(challenges) || challenges.length < 1 || challenges.length > 25) {
+    throw new Error("Import batches must contain between 1 and 25 challenges.");
+  }
+  challenges.forEach(validateChallengeImport);
+  if (new Set(challenges.map((challenge) => challenge.id)).size !== challenges.length) {
+    throw new Error("Import batch contains duplicate challenge ids.");
+  }
+  if (challenges.some((challenge) => !dataset.allowlist.includes(challenge.privateSource.symbol))) {
+    throw new Error("Challenge source is not in the dataset allowlist.");
+  }
+  await ensureGameDatabase();
+  const db = database();
+  const existing = await db
+    .prepare(
+      `SELECT status, expected_count, cutoff_month, allowlist_json, manifest_sha256
+       FROM challenge_datasets WHERE id = ?`,
+    )
+    .bind(dataset.id)
+    .first<{
+      status: string;
+      expected_count: number;
+      cutoff_month: string;
+      allowlist_json: string;
+      manifest_sha256: string;
+    }>();
+  if (existing) {
+    const descriptorMatches =
+      existing.expected_count === dataset.expectedCount
+      && existing.cutoff_month === dataset.cutoffMonth
+      && existing.allowlist_json === JSON.stringify(dataset.allowlist)
+      && existing.manifest_sha256 === dataset.manifestSha256;
+    if (existing.status !== "IMPORTING" || !descriptorMatches) {
+      throw new Error("Dataset is not available for import.");
+    }
+  }
+  const placeholders = challenges.map(() => "?").join(", ");
+  const crossDataset = await db
+    .prepare(
+      `SELECT id FROM challenges
+       WHERE id IN (${placeholders}) AND dataset_id != ? LIMIT 1`,
+    )
+    .bind(...challenges.map((challenge) => challenge.id), dataset.id)
+    .first<{ id: string }>();
+  if (crossDataset) {
+    throw new Error(`Challenge id ${crossDataset.id} already belongs to another dataset.`);
+  }
+
+  const statements = [
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO challenge_datasets
+        (id, status, expected_count, cutoff_month, allowlist_json, manifest_sha256, created_at)
+        VALUES (?, 'IMPORTING', ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        dataset.id,
+        dataset.expectedCount,
+        dataset.cutoffMonth,
+        JSON.stringify(dataset.allowlist),
+        dataset.manifestSha256,
+        Date.now(),
+      ),
+  ];
+  for (const challenge of challenges) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO challenges
+          (id, dataset_id, visible_json, future_json, correct_side, difficulty, barrier_pct, hit_index)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            visible_json = excluded.visible_json,
+            future_json = excluded.future_json,
+            correct_side = excluded.correct_side,
+            difficulty = excluded.difficulty,
+            barrier_pct = excluded.barrier_pct,
+            hit_index = excluded.hit_index`,
+        )
+        .bind(
+          challenge.id,
+          dataset.id,
+          JSON.stringify(challenge.visible),
+          JSON.stringify(challenge.future),
+          challenge.correctSide,
+          challenge.difficulty,
+          challenge.barrierPct,
+          challenge.hitIndex,
+        ),
+      db.prepare("DELETE FROM challenge_source_files WHERE challenge_id = ?").bind(challenge.id),
+      db
+        .prepare(
+          `INSERT INTO challenge_sources (challenge_id, symbol, interval, open_time_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(challenge_id) DO UPDATE SET
+             symbol = excluded.symbol,
+             interval = excluded.interval,
+             open_time_ms = excluded.open_time_ms`,
+        )
+        .bind(
+          challenge.id,
+          challenge.privateSource.symbol,
+          challenge.privateSource.interval,
+          challenge.privateSource.openTimeMs,
+        ),
+    );
+    for (const file of challenge.privateSource.files) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO challenge_source_files (challenge_id, file_name, sha256)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(challenge.id, file.name, file.sha256),
+      );
+    }
+  }
+  for (let offset = 0; offset < statements.length; offset += 75) {
+    await db.batch(statements.slice(offset, offset + 75));
+  }
+  const count = await db
+    .prepare("SELECT COUNT(*) AS count FROM challenges WHERE dataset_id = ?")
+    .bind(dataset.id)
+    .first<{ count: number }>();
+  return { datasetId: dataset.id, importedCount: Number(count?.count || 0) };
+}
+
+export async function activateChallengeDataset(datasetId: string) {
+  await ensureGameDatabase();
+  const db = database();
+  const dataset = await db
+    .prepare("SELECT * FROM challenge_datasets WHERE id = ?")
+    .bind(datasetId)
+    .first<Record<string, string | number>>();
+  if (!dataset || dataset.status !== "IMPORTING") throw new Error("Dataset is not ready to activate.");
+  const expectedCount = Number(dataset.expected_count);
+  const count = await db
+    .prepare("SELECT COUNT(*) AS count FROM challenges WHERE dataset_id = ?")
+    .bind(datasetId)
+    .first<{ count: number }>();
+  if (Number(count?.count || 0) !== expectedCount) {
+    throw new Error(`Dataset has ${Number(count?.count || 0)} of ${expectedCount} challenges.`);
+  }
+  const missingFiles = await db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM challenges c
+       WHERE c.dataset_id = ? AND NOT EXISTS (
+         SELECT 1 FROM challenge_source_files f WHERE f.challenge_id = c.id
+       )`,
+    )
+    .bind(datasetId)
+    .first<{ count: number }>();
+  if (Number(missingFiles?.count || 0) > 0) {
+    throw new Error("Dataset source checksum validation is incomplete.");
+  }
+  const groups = await db
+    .prepare(
+      `SELECT s.interval, c.correct_side, COUNT(*) AS count
+       FROM challenges c JOIN challenge_sources s ON s.challenge_id = c.id
+       WHERE c.dataset_id = ? GROUP BY s.interval, c.correct_side`,
+    )
+    .bind(datasetId)
+    .all<{ interval: string; correct_side: string; count: number }>();
+  const sourceSymbols = await db
+    .prepare(
+      `SELECT DISTINCT s.symbol FROM challenges c
+       JOIN challenge_sources s ON s.challenge_id = c.id WHERE c.dataset_id = ?`,
+    )
+    .bind(datasetId)
+    .all<{ symbol: string }>();
+  const allowlist = JSON.parse(String(dataset.allowlist_json)) as string[];
+  if (sourceSymbols.results.some(({ symbol }) => !allowlist.includes(symbol))) {
+    throw new Error("Dataset contains a source outside its fixed allowlist.");
+  }
+  const expectedPerGroup = expectedCount / (DATASET_INTERVALS.length * 2);
+  for (const interval of DATASET_INTERVALS) {
+    for (const side of ["BUY", "SELL"]) {
+      const group = groups.results.find(
+        (item) => item.interval === interval && item.correct_side === side,
+      );
+      if (Number(group?.count || 0) !== expectedPerGroup) {
+        throw new Error(`Dataset balance check failed for ${interval} ${side}.`);
+      }
+    }
+  }
+
+  const now = Date.now();
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM attempts WHERE challenge_id IN
+         (SELECT id FROM challenges WHERE dataset_id != ?)`,
+      )
+      .bind(datasetId),
+    db.prepare("DELETE FROM weekly_scores"),
+    db.prepare("DELETE FROM profiles WHERE id LIKE 'demo-%'"),
+    db
+      .prepare(
+        `UPDATE profiles SET total_xp = 0, current_streak = 0, longest_streak = 0
+         WHERE id NOT LIKE 'demo-%'`,
+      ),
+    db
+      .prepare(
+        `DELETE FROM challenge_source_files WHERE challenge_id IN
+         (SELECT id FROM challenges WHERE dataset_id != ?)`,
+      )
+      .bind(datasetId),
+    db
+      .prepare(
+        `DELETE FROM challenge_sources WHERE challenge_id IN
+         (SELECT id FROM challenges WHERE dataset_id != ?)`,
+      )
+      .bind(datasetId),
+    db.prepare("DELETE FROM challenges WHERE dataset_id != ?").bind(datasetId),
+    db
+      .prepare("UPDATE challenge_datasets SET status = 'RETIRED' WHERE id != ?")
+      .bind(datasetId),
+    db
+      .prepare(
+        `UPDATE challenge_datasets SET status = 'ACTIVE', activated_at = ?
+         WHERE id = ? AND status = 'IMPORTING'`,
+      )
+      .bind(now, datasetId),
+  ]);
+  await db.prepare("PRAGMA optimize").run();
+  return {
+    datasetId,
+    challengeCount: expectedCount,
+    distribution: groups.results,
+    activatedAt: now,
+  };
 }
 
 export async function getStats(actorId: string): Promise<PlayerStats> {

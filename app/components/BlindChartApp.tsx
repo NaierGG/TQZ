@@ -516,7 +516,7 @@ function ProfileScreen({ profile }: { profile: PlayerProfile }) {
       </div>
       <div className="about-card">
         <strong>About Blind Chart</strong>
-        <p>Built for entertainment and pattern recognition. Not financial advice. No trades are placed.</p>
+        <p>Real historical Binance Spot market data, normalized and anonymized for pattern practice. Not financial advice. No trades are placed.</p>
         <div><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a><span>•</span><a href="https://github.com/binance/binance-public-data" target="_blank" rel="noreferrer">Market data source</a></div>
       </div>
     </section>

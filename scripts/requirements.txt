@@ -1,1 +1,1 @@
-polars==1.32.3
+# Uses the Python standard library only.

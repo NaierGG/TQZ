@@ -11,7 +11,7 @@
     "start": "vinext start",
     "test": "npm run test:unit && npm run build && node --test tests/rendered-html.test.mjs",
     "test:unit": "tsx --test tests/game-logic.test.ts",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern work/**",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
