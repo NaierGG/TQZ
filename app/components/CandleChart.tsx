@@ -186,19 +186,19 @@ async function buildChart(container: HTMLDivElement) {
     },
     crosshair: {
       mode: CrosshairMode.Hidden,
-      vertLine: { color: "rgba(217,255,67,.35)", labelVisible: false },
-      horzLine: { color: "rgba(217,255,67,.35)", labelVisible: false },
+      vertLine: { color: "rgba(79,140,255,.42)", labelVisible: false },
+      horzLine: { color: "rgba(79,140,255,.42)", labelVisible: false },
     },
     handleScroll: false,
     handleScale: false,
   });
   const series = chart.addSeries(CandlestickSeries, {
-    upColor: "#bff542",
-    downColor: "#ff5168",
-    borderUpColor: "#bff542",
-    borderDownColor: "#ff5168",
-    wickUpColor: "#d8fa81",
-    wickDownColor: "#ff8493",
+    upColor: "#24c780",
+    downColor: "#ff6273",
+    borderUpColor: "#24c780",
+    borderDownColor: "#ff6273",
+    wickUpColor: "#78ddb1",
+    wickDownColor: "#ff9aa6",
     priceLineVisible: false,
     lastValueVisible: false,
   });
@@ -250,7 +250,7 @@ async function buildChart(container: HTMLDivElement) {
       if (showBarriers) {
         const target = series.createPriceLine({
           price: 100 + barrierPct,
-          color: "rgba(191,245,66,.45)",
+          color: "rgba(36,199,128,.5)",
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: false,
@@ -258,7 +258,7 @@ async function buildChart(container: HTMLDivElement) {
         });
         const stop = series.createPriceLine({
           price: 100 - barrierPct,
-          color: "rgba(255,81,104,.42)",
+          color: "rgba(255,98,115,.5)",
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: false,
