@@ -19,7 +19,7 @@ import {
 } from "../../lib/chart-view";
 
 type Tab = "PLAY" | "RANK" | "STATS" | "PROFILE";
-type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "REVEALING" | "RESULT" | "ERROR";
+type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "EXPLAINING" | "REVEALING" | "RESULT" | "ERROR";
 
 const DEFAULT_PROFILE: PlayerProfile = {
   id: "",
@@ -49,9 +49,13 @@ export function BlindChartApp() {
   const [rankIsGuest, setRankIsGuest] = useState(true);
   const [error, setError] = useState("");
   const [cardMotion, setCardMotion] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
   const phaseRef = useRef<Phase>(phase);
   const attemptRef = useRef<string | null>(null);
   const touchStartRef = useRef(0);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const menuCloseRef = useRef<HTMLButtonElement>(null);
+  const menuPanelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -134,8 +138,9 @@ export function BlindChartApp() {
         longestStreak: Math.max(current.longestStreak, scored.streak),
       }));
       setRevealed(0);
-      phaseRef.current = "REVEALING";
-      setPhase("REVEALING");
+      const nextPhase = scored.annotation ? "EXPLAINING" : "REVEALING";
+      phaseRef.current = nextPhase;
+      setPhase(nextPhase);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Your call could not be scored.");
       phaseRef.current = "ERROR";
@@ -155,6 +160,16 @@ export function BlindChartApp() {
     }, 40);
     return () => clearInterval(timer);
   }, [expiresAt, phase, submitChoice]);
+
+  useEffect(() => {
+    if (phase !== "EXPLAINING") return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => {
+      phaseRef.current = "REVEALING";
+      setPhase("REVEALING");
+    }, reduceMotion ? 120 : 900);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
 
   useEffect(() => {
     if (phase !== "REVEALING" || !result) return;
@@ -183,10 +198,22 @@ export function BlindChartApp() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && menuOpen) {
+        event.preventDefault();
+        closeMenu();
+        return;
+      }
+      if (menuOpen) return;
       if (tab !== "PLAY") return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.matches("input, textarea, select, [contenteditable='true']")) return;
       if (event.key.toLowerCase() === "b") submitChoice("BUY");
       if (event.key.toLowerCase() === "s") submitChoice("SELL");
-      if ((event.key === "ArrowUp" || event.key === " ") && phaseRef.current === "RESULT") {
+      if (
+        (event.key === "ArrowUp" || event.key === " ")
+        && phaseRef.current === "RESULT"
+        && !target?.closest("button, a")
+      ) {
         event.preventDefault();
         nextChart();
       }
@@ -194,6 +221,31 @@ export function BlindChartApp() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   });
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuCloseRef.current?.focus();
+    const panel = menuPanelRef.current;
+    if (!panel) return;
+    function trapFocus(event: KeyboardEvent) {
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(
+        panel!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+      );
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable.at(-1)!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", trapFocus);
+    return () => document.removeEventListener("keydown", trapFocus);
+  }, [menuOpen]);
 
   useEffect(() => {
     if (tab === "RANK") {
@@ -233,6 +285,22 @@ export function BlindChartApp() {
     if (touchStartRef.current - end > 54) nextChart();
   }
 
+  function openMenu() {
+    if (tab === "PLAY" && phaseRef.current !== "RESULT" && phaseRef.current !== "ERROR") return;
+    setMenuOpen(true);
+  }
+
+  function closeMenu() {
+    setMenuOpen(false);
+    window.setTimeout(() => menuButtonRef.current?.focus(), 0);
+  }
+
+  function selectTab(nextTab: Tab) {
+    setTab(nextTab);
+    setMenuOpen(false);
+    window.setTimeout(() => menuButtonRef.current?.focus(), 0);
+  }
+
   const displayedCandles = useMemo(() => {
     if (!challenge) return [];
     const useAnalysisHistory = analysisMode && phase === "CHOOSING";
@@ -251,20 +319,33 @@ export function BlindChartApp() {
   }, [analysisMode, challenge, phase]);
 
   const timerProgress = Math.max(0, Math.min(1, remainingMs / 5000));
+  const menuAvailable = tab !== "PLAY" || phase === "RESULT" || phase === "ERROR";
 
   return (
     <main className="app-stage">
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
-      <section className="phone-app" aria-label="Blind Chart game">
+      <section className="phone-app" aria-label="Tqz trading quiz">
         <header className="topbar">
-          <button className="brand" onClick={() => setTab("PLAY")} aria-label="Blind Chart play">
+          <button className="brand" onClick={() => setTab("PLAY")} aria-label="Tqz play">
             <span className="brand-mark"><i /><i /><i /></span>
-            <span>BLIND<em>/</em>CHART</span>
+            <span>Tqz</span>
           </button>
-          <div className="hud" aria-label="Player progress">
-            <span className="hud-streak"><i>◆</i> {profile.currentStreak}</span>
-            <span className="hud-level">LV.{profile.level}</span>
+          <div className="topbar-actions">
+            <div className="hud" aria-label="Player progress">
+              <span className="hud-streak"><i>◆</i> {profile.currentStreak}</span>
+              <span className="hud-level">LV.{profile.level}</span>
+            </div>
+            <button
+              ref={menuButtonRef}
+              className="menu-trigger"
+              onClick={openMenu}
+              disabled={!menuAvailable}
+              aria-label="Open Tqz menu"
+              aria-expanded={menuOpen}
+            >
+              <i /><i /><i />
+            </button>
           </div>
         </header>
 
@@ -279,7 +360,7 @@ export function BlindChartApp() {
               <div className="play-kicker">
                 <span>ROUND {String(stats.played + 1).padStart(2, "0")}</span>
                 <span className={`live-dot ${phase === "CHOOSING" ? "is-live" : ""}`}>
-                  <i /> {phase === "CHOOSING" ? "LIVE" : phase === "REVEALING" ? "REVEAL" : "BLIND"}
+                  <i /> {phase === "CHOOSING" ? "LIVE" : phase === "EXPLAINING" ? "SETUP" : phase === "REVEALING" ? "REVEAL" : "BLIND"}
                 </span>
               </div>
 
@@ -291,6 +372,8 @@ export function BlindChartApp() {
                     futureCount={FUTURE_CANDLE_COUNT}
                     interactive={analysisMode && phase === "CHOOSING"}
                     showBarriers={phase === "REVEALING" || phase === "RESULT"}
+                    showAnnotation={phase === "EXPLAINING"}
+                    annotation={result?.annotation}
                     barrierPct={result?.barrierPct}
                     hitIndex={result?.hitIndex}
                     onAnalysisModeChange={(active) => {
@@ -319,12 +402,15 @@ export function BlindChartApp() {
                   </div>
                 ) : null}
                 {phase === "RESULT" && result ? <ResultOverlay result={result} /> : null}
+                {phase === "EXPLAINING" && result?.annotation ? (
+                  <span className="sr-only" role="status">Chart setup: {result.annotation.label}</span>
+                ) : null}
               </div>
 
               <div className="decision-zone">
                 <div className="timer-row">
                   <span className="question">
-                    {phase === "RESULT" ? "The move is locked." : phase === "REVEALING" ? "Watch the move." : "What happens next?"}
+                    {phase === "RESULT" ? "The move is locked." : phase === "EXPLAINING" ? "Read the setup." : phase === "REVEALING" ? "Watch the move." : "What happens next?"}
                   </span>
                   <span className={`timer-number ${remainingMs < 1500 && phase === "CHOOSING" ? "is-urgent" : ""}`}>
                     {phase === "CHOOSING" ? (remainingMs / 1000).toFixed(1) : "—"}
@@ -363,19 +449,32 @@ export function BlindChartApp() {
           {tab === "PROFILE" ? <ProfileScreen profile={profile} /> : null}
         </div>
 
-        <nav className="tabbar" aria-label="Main navigation">
-          {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item) => (
-            <button
-              key={item}
-              className={tab === item ? "is-active" : ""}
-              onClick={() => setTab(item)}
-              aria-current={tab === item ? "page" : undefined}
-            >
-              <span className={`nav-glyph nav-${item.toLowerCase()}`} />
-              {item}
-            </button>
-          ))}
-        </nav>
+        {menuOpen ? (
+          <div ref={menuPanelRef} className="menu-panel" role="dialog" aria-modal="true" aria-label="Tqz menu">
+            <button className="menu-backdrop" onClick={closeMenu} aria-label="Close menu" />
+            <div className="menu-sheet">
+              <div className="menu-heading">
+                <span>Tqz</span>
+                <button ref={menuCloseRef} onClick={closeMenu} aria-label="Close Tqz menu">×</button>
+              </div>
+              <nav aria-label="Main navigation">
+                {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item, index) => (
+                  <button
+                    key={item}
+                    className={tab === item ? "is-active" : ""}
+                    onClick={() => selectTab(item)}
+                    aria-current={tab === item ? "page" : undefined}
+                    aria-label={item}
+                  >
+                    <span>0{index + 1}</span>
+                    <strong>{item}</strong>
+                    <i>→</i>
+                  </button>
+                ))}
+              </nav>
+            </div>
+          </div>
+        ) : null}
       </section>
     </main>
   );
@@ -409,11 +508,12 @@ function ChoiceButton({
 function ResultOverlay({ result }: { result: ChallengeResult }) {
   const tone = result.outcome === "CORRECT" ? "correct" : result.outcome === "TIMEOUT" ? "timeout" : "wrong";
   const title = result.outcome === "TIMEOUT" ? "TIME'S UP" : result.outcome;
+  const call = result.choice === "TIMEOUT" ? "NO CALL" : `${result.choice} CALL`;
   return (
     <div className={`result-overlay ${tone}`} role="status">
       <div className="result-symbol">{result.outcome === "CORRECT" ? "✓" : result.outcome === "TIMEOUT" ? "⌛" : "×"}</div>
       <div className="result-copy">
-        <span>{result.difficulty} CALL</span>
+        <span>{result.difficulty} · {call}</span>
         <strong>{title}</strong>
       </div>
       <div className="result-metrics">
@@ -495,7 +595,7 @@ function ProfileScreen({ profile }: { profile: PlayerProfile }) {
     <section className="panel-screen profile-screen">
       <div className="profile-identity">
         <div className="profile-avatar"><span>{profile.handle.slice(0, 2).toUpperCase()}</span><i /></div>
-        <div><span>{profile.isGuest ? "GUEST PLAYER" : "VERIFIED PLAYER"}</span><h1>@{profile.handle}</h1><p>BLIND SINCE 2026</p></div>
+        <div><span>{profile.isGuest ? "GUEST PLAYER" : "VERIFIED PLAYER"}</span><h1>@{profile.handle}</h1><p>TQZ SINCE 2026</p></div>
       </div>
       <div className="level-card">
         <div><span>CURRENT LEVEL</span><strong>LV.{profile.level}</strong></div>
@@ -515,7 +615,7 @@ function ProfileScreen({ profile }: { profile: PlayerProfile }) {
         </div>
       </div>
       <div className="about-card">
-        <strong>About Blind Chart</strong>
+        <strong>About Tqz</strong>
         <p>Real historical Binance Spot market data, normalized and anonymized for pattern practice. Not financial advice. No trades are placed.</p>
         <div><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a><span>•</span><a href="https://github.com/binance/binance-public-data" target="_blank" rel="noreferrer">Market data source</a></div>
       </div>

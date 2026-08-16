@@ -15,19 +15,17 @@ async function render() {
   );
 }
 
-test("server-renders the Blind Chart product shell", async () => {
+test("server-renders the Tqz product shell", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
-  assert.match(html, /<title>Blind Chart — Call the next move<\/title>/i);
-  assert.match(html, /BLIND/);
-  assert.match(html, /CHART/);
+  assert.match(html, /<title>Tqz — Call the next move<\/title>/i);
+  assert.match(html, />Tqz</);
   assert.match(html, /What happens next\?/);
-  assert.match(html, /PLAY/);
-  assert.match(html, /RANK/);
-  assert.match(html, /STATS/);
-  assert.match(html, /PROFILE/);
+  assert.match(html, /aria-label="Open Tqz menu"/);
+  assert.match(html, /BUY\. Keyboard shortcut B/);
+  assert.match(html, /SELL\. Keyboard shortcut S/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|BTC|ETH|USDT/i);
 });
 

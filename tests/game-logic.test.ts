@@ -11,6 +11,7 @@ import {
   validateDatasetDescriptor,
   type ChallengeImportRecord,
 } from "../lib/challenge-dataset";
+import { buildChartAnnotation, wilderAtr } from "../lib/chart-annotation";
 import { levelForXp, weekStartUtc, xpForCorrect } from "../lib/game";
 
 function challengeFixture(): ChallengeImportRecord {
@@ -43,6 +44,19 @@ function challengeFixture(): ChallengeImportRecord {
       files: [{ name: "BTCUSDT-1h-2024-01.zip", sha256: "a".repeat(64) }],
     },
   };
+}
+
+function candlesFromCloses(closes: number[]) {
+  return closes.map((close, index) => {
+    const open = index ? closes[index - 1] : close - 0.4;
+    return {
+      i: index,
+      o: open,
+      h: Math.max(open, close) + 0.2,
+      l: Math.min(open, close) - 0.2,
+      c: close,
+    };
+  });
 }
 
 test("awards difficulty and capped streak XP", () => {
@@ -101,4 +115,55 @@ test("requires the complete balanced Binance dataset descriptor", () => {
       manifestSha256: "b".repeat(64),
     }),
   );
+});
+
+test("builds a deterministic range annotation from normalized history", () => {
+  const candles = Array.from({ length: 80 }, (_, index) => ({
+    i: index,
+    o: index % 2 ? 99.9 : 100.1,
+    h: 100.5,
+    l: 99.5,
+    c: index % 2 ? 100.1 : 99.9,
+  }));
+  const first = buildChartAnnotation(candles);
+  const second = buildChartAnnotation(candles);
+  assert.deepEqual(first, second);
+  assert.equal(first?.kind, "ZONE");
+  assert.equal(first?.label, "RANGE");
+  assert.equal(first?.startIndex, 68);
+  assert.equal(first?.endIndex, 79);
+  assert.ok(wilderAtr(candles) > 0);
+});
+
+test("keeps annotation coordinates inside the 50-candle public play window", () => {
+  const candles = Array.from({ length: 80 }, (_, index) => {
+    const close = 100 + index * 0.9;
+    return { i: index, o: close - 0.45, h: close + 0.25, l: close - 0.7, c: close };
+  });
+  const annotation = buildChartAnnotation(candles);
+  assert.ok(annotation);
+  assert.ok(annotation.startIndex >= 30);
+  assert.ok(annotation.endIndex <= 79);
+  if (annotation.kind === "ZONE") {
+    assert.ok(Number.isFinite(annotation.low));
+    assert.ok(annotation.low < annotation.high);
+  } else {
+    assert.ok(Number.isFinite(annotation.startValue));
+    assert.ok(Number.isFinite(annotation.endValue));
+  }
+});
+
+test("classifies resistance, support, trend, and momentum fallbacks", () => {
+  const rise = Array.from({ length: 80 }, (_, index) => 100 + index * 1.5);
+  const fall = Array.from({ length: 80 }, (_, index) => 220 - index * 1.5);
+  const pullback = Array.from({ length: 70 }, (_, index) => 100 + index * 1.5);
+  for (let index = 0; index < 10; index += 1) pullback.push(pullback.at(-1)! - 1);
+  const momentum = Array.from({ length: 70 }, (_, index) => 100 + index * 1.5);
+  for (let index = 0; index < 9; index += 1) momentum.push(momentum.at(-1)! - 2);
+  momentum.push(momentum.at(-1)! + 6);
+
+  assert.equal(buildChartAnnotation(candlesFromCloses(rise))?.label, "RESISTANCE");
+  assert.equal(buildChartAnnotation(candlesFromCloses(fall))?.label, "SUPPORT");
+  assert.equal(buildChartAnnotation(candlesFromCloses(pullback))?.label, "UPTREND");
+  assert.equal(buildChartAnnotation(candlesFromCloses(momentum))?.label, "MOMENTUM");
 });

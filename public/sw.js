@@ -1,4 +1,4 @@
-const SHELL_CACHE = "blind-chart-shell-v1";
+const SHELL_CACHE = "tqz-shell-v2";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/favicon.svg"];
 
 self.addEventListener("install", (event) => {

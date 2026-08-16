@@ -11,6 +11,26 @@ export type NormalizedCandle = {
   c: number;
 };
 
+export type ChartZoneAnnotation = {
+  kind: "ZONE";
+  label: "RANGE" | "RESISTANCE" | "SUPPORT";
+  startIndex: number;
+  endIndex: number;
+  low: number;
+  high: number;
+};
+
+export type ChartLineAnnotation = {
+  kind: "LINE";
+  label: "UPTREND" | "DOWNTREND" | "MOMENTUM";
+  startIndex: number;
+  endIndex: number;
+  startValue: number;
+  endValue: number;
+};
+
+export type ChartAnnotation = ChartZoneAnnotation | ChartLineAnnotation;
+
 export type PreparedChallenge = {
   token: string;
   candles: NormalizedCandle[];
@@ -19,6 +39,7 @@ export type PreparedChallenge = {
 
 export type ChallengeResult = {
   future: NormalizedCandle[];
+  annotation?: ChartAnnotation;
   correctSide: TradeSide;
   choice: Side;
   outcome: Outcome;

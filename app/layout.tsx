@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import "./globals.css";
 
-const title = "Blind Chart — Call the next move";
+const title = "Tqz — Call the next move";
 const description =
-  "A five-second blind candlestick challenge. Call BUY or SELL, reveal the move, and build your streak.";
+  "A five-second candlestick quiz. Call BUY or SELL, reveal the move, and build your streak.";
 
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();
@@ -16,11 +16,11 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title,
     description,
-    applicationName: "Blind Chart",
+    applicationName: "Tqz",
     appleWebApp: {
       capable: true,
       statusBarStyle: "black-translucent",
-      title: "Blind Chart",
+      title: "Tqz",
     },
     formatDetection: { telephone: false },
     icons: {
@@ -33,7 +33,7 @@ export async function generateMetadata(): Promise<Metadata> {
       description,
       type: "website",
       url: origin,
-      images: [{ url: socialImage, width: 1536, height: 1024, alt: "Blind Chart — Call the next move" }],
+      images: [{ url: socialImage, width: 1536, height: 1024, alt: "Tqz — Call the next move" }],
     },
     twitter: {
       card: "summary_large_image",
@@ -45,7 +45,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export const viewport = {
-  themeColor: "#060a12",
+  themeColor: "#000000",
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,

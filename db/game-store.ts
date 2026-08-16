@@ -13,6 +13,7 @@ import {
   type PlayerStats,
   type Side,
 } from "../lib/game";
+import { buildChartAnnotation } from "../lib/chart-annotation";
 import {
   DATASET_INTERVALS,
   validateChallengeImport,
@@ -44,7 +45,7 @@ type ChallengeRow = {
 };
 
 function database() {
-  if (!env.DB) throw new Error("Blind Chart database is unavailable.");
+  if (!env.DB) throw new Error("Tqz database is unavailable.");
   return env.DB;
 }
 
@@ -336,7 +337,7 @@ export async function answerChallenge(actor: Actor, attemptId: string, choice: S
   const db = database();
   const row = await db
     .prepare(
-      `SELECT a.*, c.future_json, c.correct_side, c.barrier_pct, c.hit_index, c.difficulty
+      `SELECT a.*, c.visible_json, c.future_json, c.correct_side, c.barrier_pct, c.hit_index, c.difficulty
        FROM attempts a JOIN challenges c ON c.id = a.challenge_id
        WHERE a.id = ? AND a.user_id = ?`,
     )
@@ -367,6 +368,7 @@ export async function answerChallenge(actor: Actor, attemptId: string, choice: S
   const barrierPct = Number(row.barrier_pct);
   const result: ChallengeResult = {
     future: JSON.parse(String(row.future_json)),
+    annotation: buildChartAnnotation(JSON.parse(String(row.visible_json))),
     correctSide,
     choice: effectiveChoice,
     outcome,

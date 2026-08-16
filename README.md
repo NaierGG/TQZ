@@ -1,6 +1,6 @@
-# Blind Chart
+# Tqz
 
-Blind Chart is a mobile-first PWA that turns anonymous candlestick windows into five-second BUY-or-SELL challenges. The browser receives only normalized OHLC indices; symbol, exchange, timeframe, date, raw price, and future candles stay server-side until the call is locked.
+Tqz is a mobile-first PWA that turns anonymous candlestick windows into five-second BUY-or-SELL challenges. The browser receives only normalized OHLC indices; symbol, exchange, timeframe, date, raw price, and future candles stay server-side until the call is locked.
 
 ## Local development
 
