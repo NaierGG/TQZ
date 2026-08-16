@@ -950,9 +950,14 @@ async function updateAdaptiveBand(actorId: string) {
 }
 
 export function assertChallengeImportAuthorized(request: Request) {
-  const importToken = (env as unknown as { CHALLENGE_IMPORT_TOKEN?: string })
-    .CHALLENGE_IMPORT_TOKEN;
-  if (!importToken) throw new Error("IMPORT_DISABLED");
+  const importEnv = env as unknown as {
+    CHALLENGE_IMPORT_ENABLED?: string;
+    CHALLENGE_IMPORT_TOKEN?: string;
+  };
+  const importToken = importEnv.CHALLENGE_IMPORT_TOKEN;
+  if (importEnv.CHALLENGE_IMPORT_ENABLED !== "true" || !importToken) {
+    throw new Error("IMPORT_DISABLED");
+  }
   if (request.headers.get("authorization") !== `Bearer ${importToken}`) {
     throw new Error("IMPORT_UNAUTHORIZED");
   }

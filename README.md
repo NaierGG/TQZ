@@ -40,7 +40,7 @@ Before deployment, validate all 5,000 records with the same rules used by the im
 npx tsx scripts/validate_challenges.ts outputs/challenges.jsonl outputs/challenges.manifest.json
 ```
 
-Set a temporary `CHALLENGE_IMPORT_TOKEN` on the deployment, upload idempotent batches of 25, activate only after the server-side count and balance checks pass, then remove the token:
+Set a temporary `CHALLENGE_IMPORT_TOKEN` and `CHALLENGE_IMPORT_ENABLED=true` on the deployment, upload idempotent batches of 25, activate only after the server-side count and balance checks pass, then remove both values. The importer returns 404 unless the explicit enable flag is present:
 
 ```bash
 python scripts/import_challenges.py https://example.com \
