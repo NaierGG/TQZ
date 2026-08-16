@@ -15,9 +15,11 @@ import { buildChartAnnotation, buildChartExplanation, wilderAtr } from "../lib/c
 import { levelForXp, weekStartUtc, xpForCorrect } from "../lib/game";
 import {
   advanceLearningPhase,
+  LEARNING_DAY_MS,
   learningProgress,
   measurementTarget,
 } from "../lib/learning";
+import { synchronizedRemainingMs } from "../lib/server-timer";
 
 function challengeFixture(): ChallengeImportRecord {
   const visible = Array.from({ length: 80 }, (_, i) => ({
@@ -199,6 +201,60 @@ test("advances through the 10-30-10 learning program", () => {
   assert.equal(learningProgress("FREEPLAY", 0).coaching, true);
 });
 
+test("spaces training across six practice days and assessment on day seven", () => {
+  const startedAt = Date.UTC(2026, 7, 16, 0, 0, 0);
+  const firstUnlockAt = startedAt + LEARNING_DAY_MS;
+  const dayOneLimit = learningProgress("TRAINING", 5, {
+    startedAt,
+    nextUnlockAt: firstUnlockAt,
+    now: startedAt + 1_000,
+  });
+  assert.equal(dayOneLimit.programDay, 1);
+  assert.equal(dayOneLimit.dayLocked, true);
+  assert.equal(dayOneLimit.dailyCompleted, 5);
+  assert.equal(dayOneLimit.lockedUntil, firstUnlockAt);
+
+  const dayTwo = learningProgress("TRAINING", 5, {
+    startedAt,
+    nextUnlockAt: firstUnlockAt,
+    now: firstUnlockAt,
+  });
+  assert.equal(dayTwo.programDay, 2);
+  assert.equal(dayTwo.dayLocked, false);
+  assert.equal(dayTwo.dailyCompleted, 0);
+
+  const assessmentDaySix = learningProgress("ASSESSMENT", 0, {
+    startedAt,
+    nextUnlockAt: startedAt + LEARNING_DAY_MS * 6,
+    now: startedAt + LEARNING_DAY_MS * 5,
+  });
+  assert.equal(assessmentDaySix.dayLocked, true);
+  assert.equal(assessmentDaySix.lockedUntil, startedAt + LEARNING_DAY_MS * 6);
+
+  const assessmentDaySeven = learningProgress("ASSESSMENT", 0, {
+    startedAt,
+    nextUnlockAt: startedAt + LEARNING_DAY_MS * 6,
+    now: startedAt + LEARNING_DAY_MS * 6,
+  });
+  assert.equal(assessmentDaySeven.programDay, 7);
+  assert.equal(assessmentDaySeven.dayLocked, false);
+});
+
+test("uses server time and monotonic elapsed time for the five-second countdown", () => {
+  assert.equal(synchronizedRemainingMs({
+    serverNow: 1_000_000,
+    expiresAt: 1_005_000,
+    requestStartedAt: 10,
+    responseReceivedAt: 410,
+  }), 4_800);
+  assert.equal(synchronizedRemainingMs({
+    serverNow: 1_010_000,
+    expiresAt: 1_005_000,
+    requestStartedAt: 10,
+    responseReceivedAt: 410,
+  }), 0);
+});
+
 test("returns detailed evidence only from normalized visible candles", () => {
   const candles = Array.from({ length: 80 }, (_, index) => ({
     i: index,
@@ -210,6 +266,8 @@ test("returns detailed evidence only from normalized visible candles", () => {
   const explanation = buildChartExplanation(candles);
   assert.equal(explanation?.label, "RANGE");
   assert.equal(explanation?.evidence.length, 2);
-  assert.match(explanation?.caution || "", /not a guaranteed outcome/i);
+  assert.match(explanation?.outcome || "", /upper ATR barrier/i);
+  assert.match(explanation?.directionalContext || "", /direction-neutral/i);
+  assert.match(explanation?.caution || "", /do not guarantee direction/i);
   assert.doesNotMatch(JSON.stringify(explanation), /BTC|USDT|interval|timestamp/i);
 });

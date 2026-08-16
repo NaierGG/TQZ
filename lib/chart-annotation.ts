@@ -1,4 +1,4 @@
-import type { ChartAnnotation, ChartExplanation, NormalizedCandle } from "./game";
+import type { ChartAnnotation, ChartExplanation, NormalizedCandle, TradeSide } from "./game";
 
 const PLAY_HISTORY_COUNT = 50;
 const ATR_PERIOD = 14;
@@ -133,6 +133,7 @@ export function buildChartAnnotation(candles: NormalizedCandle[]): ChartAnnotati
 export function buildChartExplanation(
   candles: NormalizedCandle[],
   annotation = buildChartAnnotation(candles),
+  correctSide: TradeSide = "BUY",
 ): ChartExplanation | undefined {
   if (!annotation || candles.length < PLAY_HISTORY_COUNT) return undefined;
   const history = candles.slice(-PLAY_HISTORY_COUNT);
@@ -144,13 +145,49 @@ export function buildChartExplanation(
   const emaTwenty = ema(closes, 20);
   const emaFifty = ema(closes, 50);
   const trend = regression(recentTwenty.map((candle) => candle.c));
-  const caution = "Observed structure, not a guaranteed outcome.";
+  const caution = "Visible signals describe context; they do not guarantee direction.";
+  const outcome = correctSide === "BUY"
+    ? "The upper ATR barrier was reached first."
+    : "The lower ATR barrier was reached first.";
+
+  function directionalContext(label: ChartAnnotation["label"]) {
+    if (label === "RANGE") {
+      return "A range is direction-neutral. Its shape alone could not predict which side would break.";
+    }
+    if (label === "SUPPORT") {
+      return correctSide === "BUY"
+        ? "The bullish outcome held above the visible support area."
+        : "The bearish outcome broke through the visible support area.";
+    }
+    if (label === "RESISTANCE") {
+      return correctSide === "SELL"
+        ? "The bearish outcome rejected the visible resistance area."
+        : "The bullish outcome broke through the visible resistance area.";
+    }
+    if (label === "UPTREND") {
+      return correctSide === "BUY"
+        ? "The outcome aligned with the visible upward trend."
+        : "The outcome moved against the visible upward trend.";
+    }
+    if (label === "DOWNTREND") {
+      return correctSide === "SELL"
+        ? "The outcome aligned with the visible downward trend."
+        : "The outcome moved against the visible downward trend.";
+    }
+    const movedUp = annotation.kind === "LINE" && annotation.endValue >= annotation.startValue;
+    const aligned = (movedUp && correctSide === "BUY") || (!movedUp && correctSide === "SELL");
+    return aligned
+      ? "The outcome aligned with the recent close-to-close momentum."
+      : "The outcome reversed the recent close-to-close momentum.";
+  }
 
   if (annotation.label === "RANGE") {
     const width = annotation.high - annotation.low;
     return {
       label: annotation.label,
       summary: "Recent candle bodies compressed inside a defined price box.",
+      outcome,
+      directionalContext: directionalContext(annotation.label),
       evidence: [
         {
           name: "12-body width",
@@ -175,6 +212,8 @@ export function buildChartExplanation(
     return {
       label: annotation.label,
       summary: `The latest close is testing a recent 20-candle ${annotation.label.toLowerCase()} area.`,
+      outcome,
+      directionalContext: directionalContext(annotation.label),
       evidence: [
         {
           name: "Close distance",
@@ -195,6 +234,8 @@ export function buildChartExplanation(
     return {
       label: annotation.label,
       summary: "The moving-average order and 20-candle regression slope point the same way.",
+      outcome,
+      directionalContext: directionalContext(annotation.label),
       evidence: [
         {
           name: "EMA20 vs EMA50",
@@ -215,6 +256,8 @@ export function buildChartExplanation(
   return {
     label: annotation.label,
     summary: "No stronger structure qualified, so the recent 10-candle close direction is highlighted.",
+    outcome,
+    directionalContext: directionalContext(annotation.label),
     evidence: [
       {
         name: "10-candle move",

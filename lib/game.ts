@@ -41,6 +41,8 @@ export type ExplanationEvidence = {
 export type ChartExplanation = {
   label: ChartAnnotation["label"];
   summary: string;
+  outcome: string;
+  directionalContext: string;
   evidence: ExplanationEvidence[];
   caution: string;
 };
@@ -52,6 +54,11 @@ export type LearningProgress = {
   overallCompleted: number;
   overallTotal: number;
   coaching: boolean;
+  programDay: number;
+  dailyCompleted: number;
+  dailyTarget: number | null;
+  dayLocked: boolean;
+  lockedUntil: number | null;
 };
 
 export type LearningScore = {

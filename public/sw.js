@@ -1,4 +1,4 @@
-const SHELL_CACHE = "tqz-shell-v3";
+const SHELL_CACHE = "tqz-shell-v4";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/favicon.svg"];
 
 self.addEventListener("install", (event) => {

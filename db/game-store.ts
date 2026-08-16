@@ -21,6 +21,7 @@ import { buildChartAnnotation, buildChartExplanation } from "../lib/chart-annota
 import {
   adaptiveDifficulty,
   advanceLearningPhase,
+  LEARNING_DAY_MS,
   learningProgress,
   measurementTarget,
 } from "../lib/learning";
@@ -74,6 +75,7 @@ type LearningRow = {
   explanation_helpfulness: number | null;
   feedback_text: string | null;
   started_at: number;
+  next_unlock_at: number | null;
   completed_at: number | null;
   updated_at: number;
 };
@@ -321,6 +323,7 @@ export async function ensureGameDatabase() {
         explanation_helpfulness INTEGER,
         feedback_text TEXT,
         started_at INTEGER NOT NULL,
+        next_unlock_at INTEGER,
         completed_at INTEGER,
         updated_at INTEGER NOT NULL
       )`),
@@ -341,6 +344,10 @@ export async function ensureGameDatabase() {
     }
     if (!attemptColumns.results.some((column) => column.name === "learning_slot")) {
       await db.prepare("ALTER TABLE attempts ADD COLUMN learning_slot INTEGER").run();
+    }
+    const learningColumns = await db.prepare("PRAGMA table_info(learning_progress)").all<{ name: string }>();
+    if (!learningColumns.results.some((column) => column.name === "next_unlock_at")) {
+      await db.prepare("ALTER TABLE learning_progress ADD COLUMN next_unlock_at INTEGER").run();
     }
     await db.prepare("CREATE INDEX IF NOT EXISTS attempts_learning_idx ON attempts(user_id, learning_phase, learning_slot)").run();
   })().catch((error) => {
@@ -440,7 +447,8 @@ async function mergeGuest(guestId: string, accountId: string) {
        diagnostic_correct = ?, diagnostic_timeouts = ?, training_correct = ?, training_timeouts = ?,
        assessment_correct = ?, assessment_timeouts = ?, confidence_before = COALESCE(?, confidence_before),
        confidence_after = COALESCE(?, confidence_after), explanation_helpfulness = COALESCE(?, explanation_helpfulness),
-       feedback_text = COALESCE(?, feedback_text), completed_at = COALESCE(?, completed_at), updated_at = ?
+       feedback_text = COALESCE(?, feedback_text), started_at = ?, next_unlock_at = ?,
+       completed_at = COALESCE(?, completed_at), updated_at = ?
        WHERE user_id = ?`,
     ).bind(
       preferred.phase,
@@ -455,6 +463,8 @@ async function mergeGuest(guestId: string, accountId: string) {
       guestProgress?.confidence_after,
       guestProgress?.explanation_helpfulness,
       guestProgress?.feedback_text,
+      preferred.started_at,
+      preferred.next_unlock_at,
       preferred.completed_at,
       Date.now(),
       accountId,
@@ -494,6 +504,14 @@ async function getLearningRow(actorId: string) {
     .prepare("SELECT * FROM learning_progress WHERE user_id = ?")
     .bind(actorId)
     .first<LearningRow>();
+}
+
+function progressForRow(row: LearningRow, now = Date.now()) {
+  return learningProgress(row.phase, row.phase_index, {
+    startedAt: row.started_at,
+    nextUnlockAt: row.next_unlock_at,
+    now,
+  });
 }
 
 function score(played: number, correct: number, timeouts: number) {
@@ -545,7 +563,7 @@ export async function getLearningState(actorId: string) {
   const row = await getLearningRow(actorId);
   if (!row) throw new Error("Learning progress is unavailable.");
   return {
-    progress: learningProgress(row.phase, row.phase_index),
+    progress: progressForRow(row),
     report: await getLearningReport(actorId),
     needsBaselineSurvey: row.confidence_before === null,
     needsCompletionSurvey: row.phase === "FREEPLAY" && row.confidence_after === null,
@@ -576,19 +594,24 @@ export async function updateLearningFeedback(
     && row.phase !== "FREEPLAY") {
     throw new Error("Complete the assessment before submitting the final review.");
   }
+  const now = Date.now();
   await database()
     .prepare(
       `UPDATE learning_progress SET confidence_before = COALESCE(?, confidence_before),
        confidence_after = COALESCE(?, confidence_after),
        explanation_helpfulness = COALESCE(?, explanation_helpfulness),
-       feedback_text = COALESCE(?, feedback_text), updated_at = ? WHERE user_id = ?`,
+       feedback_text = COALESCE(?, feedback_text),
+       started_at = CASE WHEN confidence_before IS NULL AND ? IS NOT NULL THEN ? ELSE started_at END,
+       updated_at = ? WHERE user_id = ?`,
     )
     .bind(
       payload.confidenceBefore ?? null,
       payload.confidenceAfter ?? null,
       payload.explanationHelpfulness ?? null,
       feedback,
-      Date.now(),
+      payload.confidenceBefore ?? null,
+      now,
+      now,
       actorId,
     )
     .run();
@@ -603,7 +626,7 @@ function coachingPhase(phase: LearningPhase) {
 async function advanceProgress(actorId: string, phase: LearningPhase, slot: number, outcome: Outcome) {
   const row = await getLearningRow(actorId);
   if (!row || row.phase !== phase || Number(row.phase_index) !== slot) {
-    return row ? learningProgress(row.phase, row.phase_index) : learningProgress("DIAGNOSTIC", 0);
+    return row ? progressForRow(row) : learningProgress("DIAGNOSTIC", 0);
   }
   const next = advanceLearningPhase(phase, slot);
   const correctColumn = phase === "DIAGNOSTIC"
@@ -624,19 +647,28 @@ async function advanceProgress(actorId: string, phase: LearningPhase, slot: numb
     correctColumn ? `${correctColumn} = ${correctColumn} + ${outcome === "CORRECT" ? 1 : 0}` : null,
     timeoutColumn ? `${timeoutColumn} = ${timeoutColumn} + ${outcome === "TIMEOUT" ? 1 : 0}` : null,
   ].filter(Boolean).join(", ");
-  const completedAt = next.phase === "FREEPLAY" && phase === "ASSESSMENT" ? Date.now() : null;
+  const now = Date.now();
+  const completedTrainingBatch = phase === "TRAINING"
+    && ((next.phase === "TRAINING" && next.phaseIndex > 0 && next.phaseIndex % 5 === 0)
+      || next.phase === "ASSESSMENT");
+  const nextUnlockAt = completedTrainingBatch ? now + LEARNING_DAY_MS : null;
+  const completedAt = next.phase === "FREEPLAY" && phase === "ASSESSMENT" ? now : null;
   await database()
     .prepare(
       `UPDATE learning_progress SET phase = ?, phase_index = ?, ${increments ? `${increments},` : ""}
-       completed_at = COALESCE(?, completed_at), updated_at = ?
+       next_unlock_at = ?, completed_at = COALESCE(?, completed_at), updated_at = ?
        WHERE user_id = ? AND phase = ? AND phase_index = ?`,
     )
-    .bind(next.phase, next.phaseIndex, completedAt, Date.now(), actorId, phase, slot)
+    .bind(next.phase, next.phaseIndex, nextUnlockAt, completedAt, now, actorId, phase, slot)
     .run();
   if (next.phase !== phase) {
     await trackEvent(actorId, "learning_phase_completed", { phase });
   }
-  return learningProgress(next.phase, next.phaseIndex);
+  return learningProgress(next.phase, next.phaseIndex, {
+    startedAt: row.started_at,
+    nextUnlockAt,
+    now,
+  });
 }
 
 function resultForAttempt(
@@ -655,7 +687,9 @@ function resultForAttempt(
   return {
     future: JSON.parse(String(row.future_json)),
     annotation,
-    explanation: annotation ? buildChartExplanation(visible, annotation) : undefined,
+    explanation: annotation
+      ? buildChartExplanation(visible, annotation, row.correct_side as "BUY" | "SELL")
+      : undefined,
     learning,
     correctSide: row.correct_side as "BUY" | "SELL",
     choice,
@@ -708,6 +742,8 @@ export async function prepareChallenge(actor: Actor) {
   const program = await getLearningRow(actor.id);
   if (!program) throw new Error("Learning progress is unavailable.");
   if (program.confidence_before === null) throw new Error("Complete the baseline check first.");
+  const currentProgress = progressForRow(program);
+  if (currentProgress.dayLocked) throw new Error("LEARNING_DAY_LOCKED");
   await db
     .prepare(
       "DELETE FROM attempts WHERE user_id = ? AND status = 'PREPARED' AND prepared_at < ?",
@@ -733,7 +769,10 @@ export async function prepareChallenge(actor: Actor) {
       token: existing.token,
       candles: JSON.parse(existing.visible_json),
       durationMs: 5000,
-      learning: learningProgress(phase, slot),
+      learning: learningProgress(phase, slot, {
+        startedAt: program.started_at,
+        nextUnlockAt: program.next_unlock_at,
+      }),
     };
   }
 
@@ -800,7 +839,7 @@ export async function prepareChallenge(actor: Actor) {
     token,
     candles: JSON.parse(selected.visible_json),
     durationMs: 5000,
-    learning: learningProgress(program.phase, Number(program.phase_index)),
+    learning: currentProgress,
   };
 }
 
@@ -813,7 +852,7 @@ export async function startChallenge(actor: Actor, token: string, sessionId?: st
   if (!row) throw new Error("Challenge not found.");
   if (row.status === "RESOLVED") throw new Error("Challenge already resolved.");
   if (row.status === "STARTED" && row.expires_at) {
-    return { attemptId: token, expiresAt: row.expires_at };
+    return { attemptId: token, expiresAt: row.expires_at, serverNow: Date.now() };
   }
   const now = Date.now();
   const expiresAt = now + 5000;
@@ -825,7 +864,7 @@ export async function startChallenge(actor: Actor, token: string, sessionId?: st
     .bind(now, expiresAt, token, actor.id)
     .run();
   await trackEvent(actor.id, "challenge_started", { attemptId: token, sessionId });
-  return { attemptId: token, expiresAt };
+  return { attemptId: token, expiresAt, serverNow: now };
 }
 
 export async function answerChallenge(actor: Actor, attemptId: string, choice: Side, sessionId?: string) {
@@ -1177,7 +1216,7 @@ export async function activateChallengeDataset(datasetId: string) {
        assessment_correct = 0, assessment_timeouts = 0,
        confidence_before = NULL, confidence_after = NULL,
        explanation_helpfulness = NULL, feedback_text = NULL,
-       completed_at = NULL, updated_at = ?`,
+       next_unlock_at = NULL, completed_at = NULL, updated_at = ?`,
     ).bind(now),
     db
       .prepare(

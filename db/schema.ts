@@ -120,6 +120,7 @@ export const learningProgress = sqliteTable("learning_progress", {
   explanationHelpfulness: integer("explanation_helpfulness"),
   feedbackText: text("feedback_text"),
   startedAt: integer("started_at").notNull(),
+  nextUnlockAt: integer("next_unlock_at"),
   completedAt: integer("completed_at"),
   updatedAt: integer("updated_at").notNull(),
 });
