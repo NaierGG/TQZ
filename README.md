@@ -2,6 +2,8 @@
 
 Tqz is a mobile-first PWA that turns anonymous candlestick windows into five-second BUY-or-SELL challenges. The browser receives only normalized OHLC indices; symbol, exchange, timeframe, date, raw price, and future candles stay server-side until the call is locked.
 
+The closed beta uses a matched learning program: 10 uncoached diagnostic calls, 30 coached calls with rule-based chart explanations, and 10 uncoached assessment calls before freeplay. Production access is protected by a shared invite code and a signed 30-day cookie; ChatGPT sign-in remains optional for preserving a guest profile across devices.
+
 ## Local development
 
 ```bash
@@ -10,6 +12,8 @@ npm run dev
 ```
 
 Product state and the active historical challenge dataset are stored in D1, while the service worker caches only the application shell. A blank local database reports that real market challenges are being prepared until a generated dataset is imported.
+
+Local previews use `TQZ-LOCAL-BETA`. Hosted deployments require `BETA_INVITE_CODE_HASH`, `BETA_ACCESS_SECRET`, and `BETA_REPORT_TOKEN` in Sites runtime settings. The invite code itself is never committed. The aggregate, non-identifying beta report is available from `/api/internal/beta/report` with the report bearer token.
 
 ## Quality checks
 

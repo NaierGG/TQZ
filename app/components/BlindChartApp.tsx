@@ -7,6 +7,8 @@ import {
   levelForXp,
   type ChallengeResult,
   type LeaderboardRow,
+  type LearningProgress,
+  type LearningReport,
   type PlayerProfile,
   type PlayerStats,
   type PreparedChallenge,
@@ -20,6 +22,14 @@ import {
 
 type Tab = "PLAY" | "RANK" | "STATS" | "PROFILE";
 type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "EXPLAINING" | "REVEALING" | "RESULT" | "ERROR";
+type BetaStatus = "CHECKING" | "LOCKED" | "AUTHORIZED";
+
+type LearningState = {
+  progress: LearningProgress;
+  report: LearningReport;
+  needsBaselineSurvey: boolean;
+  needsCompletionSurvey: boolean;
+};
 
 const DEFAULT_PROFILE: PlayerProfile = {
   id: "",
@@ -34,6 +44,14 @@ const DEFAULT_PROFILE: PlayerProfile = {
 };
 
 export function BlindChartApp() {
+  const [betaStatus, setBetaStatus] = useState<BetaStatus>("CHECKING");
+  const [inviteCode, setInviteCode] = useState("");
+  const [gateError, setGateError] = useState("");
+  const [gateBusy, setGateBusy] = useState(false);
+  const [learningState, setLearningState] = useState<LearningState | null>(null);
+  const [surveyBusy, setSurveyBusy] = useState(false);
+  const [completionOpen, setCompletionOpen] = useState(false);
+  const [completionSubmitted, setCompletionSubmitted] = useState(false);
   const [tab, setTab] = useState<Tab>("PLAY");
   const [phase, setPhase] = useState<Phase>("LOADING");
   const [challenge, setChallenge] = useState<PreparedChallenge | null>(null);
@@ -56,6 +74,11 @@ export function BlindChartApp() {
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuCloseRef = useRef<HTMLButtonElement>(null);
   const menuPanelRef = useRef<HTMLDivElement>(null);
+  const sessionIdRef = useRef("");
+
+  if (!sessionIdRef.current && typeof crypto !== "undefined") {
+    sessionIdRef.current = crypto.randomUUID();
+  }
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -68,6 +91,14 @@ export function BlindChartApp() {
     ]);
     if (profileResponse.ok) setProfile(await profileResponse.json());
     if (statsResponse.ok) setStats(await statsResponse.json());
+  }, []);
+
+  const loadLearning = useCallback(async () => {
+    const response = await fetch("/api/beta/progress");
+    if (!response.ok) throw new Error((await response.json()).error);
+    const state = (await response.json()) as LearningState;
+    setLearningState(state);
+    return state;
   }, []);
 
   const loadChallenge = useCallback(async () => {
@@ -84,9 +115,11 @@ export function BlindChartApp() {
       if (!preparedResponse.ok) throw new Error((await preparedResponse.json()).error);
       const prepared = (await preparedResponse.json()) as PreparedChallenge;
       setChallenge(prepared);
+      setLearningState((current) => current ? { ...current, progress: prepared.learning } : current);
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       const startResponse = await fetch(`/api/challenges/${prepared.token}/start`, {
         method: "POST",
+        headers: { "X-Tqz-Session": sessionIdRef.current },
       });
       if (!startResponse.ok) throw new Error((await startResponse.json()).error);
       const started = (await startResponse.json()) as { attemptId: string; expiresAt: number };
@@ -102,16 +135,29 @@ export function BlindChartApp() {
     }
   }, []);
 
+  const beginAuthorizedSession = useCallback(async () => {
+    setBetaStatus("AUTHORIZED");
+    const state = await loadLearning();
+    await loadPlayer();
+    if (!state.needsBaselineSurvey) await loadChallenge();
+  }, [loadChallenge, loadLearning, loadPlayer]);
+
   useEffect(() => {
-    const startup = window.setTimeout(() => {
-      loadPlayer().catch(() => undefined);
-      loadChallenge();
+    const startup = window.setTimeout(async () => {
+      try {
+        const response = await fetch("/api/beta/session");
+        const session = (await response.json()) as { authorized: boolean };
+        if (session.authorized) await beginAuthorizedSession();
+        else setBetaStatus("LOCKED");
+      } catch {
+        setBetaStatus("LOCKED");
+      }
     }, 0);
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
     return () => window.clearTimeout(startup);
-  }, [loadChallenge, loadPlayer]);
+  }, [beginAuthorizedSession]);
 
   const submitChoice = useCallback(async (nextChoice: Side) => {
     if (phaseRef.current !== "CHOOSING" || !attemptRef.current) return;
@@ -124,11 +170,19 @@ export function BlindChartApp() {
       const response = await fetch(`/api/attempts/${attemptRef.current}/answer`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ choice: nextChoice }),
+        body: JSON.stringify({ choice: nextChoice, sessionId: sessionIdRef.current }),
       });
       if (!response.ok) throw new Error((await response.json()).error);
       const scored = (await response.json()) as ChallengeResult & { stats?: PlayerStats };
       setResult(scored);
+      setLearningState((current) => current ? {
+        ...current,
+        progress: scored.learning,
+        report: scored.learningReport || current.report,
+        needsCompletionSurvey: scored.learning.phase === "FREEPLAY"
+          ? (scored.learningReport?.confidenceAfter ?? current.report.confidenceAfter) === null
+          : current.needsCompletionSurvey,
+      } : current);
       if (scored.stats) setStats(scored.stats);
       setProfile((current) => ({
         ...current,
@@ -186,8 +240,21 @@ export function BlindChartApp() {
             fetch("/api/events", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: "reveal_completed" }),
+              body: JSON.stringify({
+                name: "reveal_completed",
+                data: { phase: result.learning.phase, sessionId: sessionIdRef.current },
+              }),
             }).catch(() => undefined);
+            if (result.explanation) {
+              fetch("/api/events", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  name: "explanation_viewed",
+                  data: { label: result.explanation.label, sessionId: sessionIdRef.current },
+                }),
+              }).catch(() => undefined);
+            }
           }, reduceMotion ? 0 : 180);
         }
         return next;
@@ -263,11 +330,15 @@ export function BlindChartApp() {
 
   function nextChart() {
     if (phaseRef.current !== "RESULT") return;
+    if (learningState?.needsCompletionSurvey) {
+      setCompletionOpen(true);
+      return;
+    }
     setCardMotion("is-exiting");
     fetch("/api/events", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "next_swipe" }),
+      body: JSON.stringify({ name: "next_swipe", data: { sessionId: sessionIdRef.current } }),
     }).catch(() => undefined);
     setTimeout(() => {
       setCardMotion("is-entering");
@@ -301,6 +372,70 @@ export function BlindChartApp() {
     window.setTimeout(() => menuButtonRef.current?.focus(), 0);
   }
 
+  async function submitInvite(event: React.FormEvent) {
+    event.preventDefault();
+    if (!inviteCode.trim() || gateBusy) return;
+    setGateBusy(true);
+    setGateError("");
+    try {
+      const response = await fetch("/api/beta/access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: inviteCode }),
+      });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error || "Unable to enter the beta.");
+      await beginAuthorizedSession();
+    } catch (caught) {
+      setGateError(caught instanceof Error ? caught.message : "Unable to enter the beta.");
+    } finally {
+      setGateBusy(false);
+    }
+  }
+
+  async function submitBaseline(value: number) {
+    if (surveyBusy) return;
+    setSurveyBusy(true);
+    try {
+      const response = await fetch("/api/beta/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confidenceBefore: value }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      setLearningState(await response.json());
+      await loadChallenge();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to save your baseline.");
+    } finally {
+      setSurveyBusy(false);
+    }
+  }
+
+  async function submitCompletionReview(payload: {
+    confidenceAfter: number;
+    explanationHelpfulness: number;
+    feedbackText: string;
+  }) {
+    if (surveyBusy) return;
+    setSurveyBusy(true);
+    try {
+      const response = await fetch("/api/beta/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const state = await response.json() as LearningState;
+      setLearningState(state);
+      setCompletionSubmitted(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to save your final review.");
+    } finally {
+      setSurveyBusy(false);
+    }
+  }
+
   const displayedCandles = useMemo(() => {
     if (!challenge) return [];
     const useAnalysisHistory = analysisMode && phase === "CHOOSING";
@@ -320,6 +455,32 @@ export function BlindChartApp() {
 
   const timerProgress = Math.max(0, Math.min(1, remainingMs / 5000));
   const menuAvailable = tab !== "PLAY" || phase === "RESULT" || phase === "ERROR";
+  const activeLearning = result?.learning || challenge?.learning || learningState?.progress;
+
+  if (betaStatus !== "AUTHORIZED") {
+    return (
+      <BetaGate
+        status={betaStatus}
+        code={inviteCode}
+        error={gateError}
+        busy={gateBusy}
+        onCodeChange={setInviteCode}
+        onSubmit={submitInvite}
+      />
+    );
+  }
+
+  if (learningState?.needsBaselineSurvey) {
+    return (
+      <ConfidenceCheck
+        eyebrow="BEFORE YOU START"
+        title="How confident are you reading charts?"
+        detail="Pick your current level. After 50 blind calls, Tqz will measure the change."
+        busy={surveyBusy}
+        onChoose={submitBaseline}
+      />
+    );
+  }
 
   return (
     <main className="app-stage">
@@ -358,7 +519,10 @@ export function BlindChartApp() {
               aria-live="polite"
             >
               <div className="play-kicker">
-                <span>ROUND {String(stats.played + 1).padStart(2, "0")}</span>
+                <span>
+                  {activeLearning?.phase || "BLIND"}
+                  {activeLearning?.total ? ` ${String(activeLearning.current).padStart(2, "0")}/${activeLearning.total}` : ` ${String(stats.played + 1).padStart(2, "0")}`}
+                </span>
                 <span className={`live-dot ${phase === "CHOOSING" ? "is-live" : ""}`}>
                   <i /> {phase === "CHOOSING" ? "LIVE" : phase === "EXPLAINING" ? "SETUP" : phase === "REVEALING" ? "REVEAL" : "BLIND"}
                 </span>
@@ -383,7 +547,10 @@ export function BlindChartApp() {
                       fetch("/api/events", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ name: "analysis_mode_used" }),
+                        body: JSON.stringify({
+                          name: "analysis_mode_used",
+                          data: { sessionId: sessionIdRef.current },
+                        }),
                       }).catch(() => undefined);
                     }}
                   />
@@ -445,7 +612,7 @@ export function BlindChartApp() {
             </section>
           ) : null}
           {tab === "RANK" ? <RankScreen rows={leaderboard} isGuest={rankIsGuest} /> : null}
-          {tab === "STATS" ? <StatsScreen stats={stats} /> : null}
+          {tab === "STATS" ? <StatsScreen stats={stats} learningReport={learningState?.report} /> : null}
           {tab === "PROFILE" ? <ProfileScreen profile={profile} /> : null}
         </div>
 
@@ -475,8 +642,172 @@ export function BlindChartApp() {
             </div>
           </div>
         ) : null}
+        {completionOpen && learningState ? (
+          <CompletionReview
+            report={learningState.report}
+            busy={surveyBusy}
+            submitted={completionSubmitted}
+            onSubmit={submitCompletionReview}
+            onContinue={() => {
+              setCompletionOpen(false);
+              setCompletionSubmitted(false);
+              nextChart();
+            }}
+          />
+        ) : null}
       </section>
     </main>
+  );
+}
+
+function BetaGate({
+  status,
+  code,
+  error,
+  busy,
+  onCodeChange,
+  onSubmit,
+}: {
+  status: BetaStatus;
+  code: string;
+  error: string;
+  busy: boolean;
+  onCodeChange: (value: string) => void;
+  onSubmit: (event: React.FormEvent) => void;
+}) {
+  return (
+    <main className="app-stage beta-stage">
+      <section className="beta-gate" aria-label="Tqz closed beta access">
+        <div className="beta-brand"><span className="brand-mark"><i /><i /><i /></span><strong>Tqz</strong></div>
+        {status === "CHECKING" ? (
+          <div className="beta-checking" role="status"><span className="loader" /> CHECKING ACCESS</div>
+        ) : (
+          <form onSubmit={onSubmit}>
+            <span className="beta-kicker">7-DAY LEARNING BETA</span>
+            <h1>Read the chart.<br />Call the move.</h1>
+            <p>50 anonymous market setups. Ten to measure you, thirty to train you, ten to prove the change.</p>
+            <label htmlFor="beta-code">INVITE CODE</label>
+            <input
+              id="beta-code"
+              value={code}
+              onChange={(event) => onCodeChange(event.target.value.toUpperCase())}
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
+              placeholder="TQZ-••••••••"
+              disabled={busy}
+            />
+            {error ? <span className="gate-error" role="alert">{error}</span> : null}
+            <button type="submit" disabled={busy || !code.trim()}>{busy ? "CHECKING…" : "ENTER BETA"}</button>
+            <small>Invite-only · No trades · Not financial advice</small>
+          </form>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function ConfidenceCheck({
+  eyebrow,
+  title,
+  detail,
+  busy,
+  onChoose,
+}: {
+  eyebrow: string;
+  title: string;
+  detail: string;
+  busy: boolean;
+  onChoose: (value: number) => void;
+}) {
+  return (
+    <main className="app-stage beta-stage">
+      <section className="confidence-card" aria-labelledby="confidence-title">
+        <span>{eyebrow}</span>
+        <h1 id="confidence-title">{title}</h1>
+        <p>{detail}</p>
+        <div role="group" aria-label="Confidence from 1 to 5">
+          {[1, 2, 3, 4, 5].map((value) => (
+            <button key={value} onClick={() => onChoose(value)} disabled={busy} aria-label={`Confidence ${value} of 5`}>
+              <strong>{value}</strong><small>{value === 1 ? "NEW" : value === 5 ? "SHARP" : ""}</small>
+            </button>
+          ))}
+        </div>
+        <small>There is no right answer. This only anchors your before-and-after report.</small>
+      </section>
+    </main>
+  );
+}
+
+function CompletionReview({
+  report,
+  busy,
+  submitted,
+  onSubmit,
+  onContinue,
+}: {
+  report: LearningReport;
+  busy: boolean;
+  submitted: boolean;
+  onSubmit: (payload: { confidenceAfter: number; explanationHelpfulness: number; feedbackText: string }) => void;
+  onContinue: () => void;
+}) {
+  const [confidence, setConfidence] = useState(0);
+  const [helpfulness, setHelpfulness] = useState(0);
+  const [feedback, setFeedback] = useState("");
+  return (
+    <div className="completion-layer" role="dialog" aria-modal="true" aria-labelledby="completion-title">
+      <section className="completion-card">
+        {submitted ? (
+          <>
+            <span>YOUR RESULT</span>
+            <h1 id="completion-title">50 calls complete.</h1>
+            <LearningReportCard report={report} />
+            <button className="completion-primary" onClick={onContinue}>CONTINUE TO FREEPLAY</button>
+          </>
+        ) : (
+          <>
+            <span>FINAL CHECK</span>
+            <h1 id="completion-title">Did the chart get clearer?</h1>
+            <RatingRow label="CONFIDENCE NOW" value={confidence} onChange={setConfidence} />
+            <RatingRow label="EXPLANATIONS HELPED" value={helpfulness} onChange={setHelpfulness} />
+            <label htmlFor="beta-feedback">ONE THING THAT FELT UNCLEAR <small>OPTIONAL</small></label>
+            <textarea
+              id="beta-feedback"
+              value={feedback}
+              onChange={(event) => setFeedback(event.target.value.slice(0, 280))}
+              maxLength={280}
+              placeholder="Tell us what slowed you down."
+            />
+            <button
+              className="completion-primary"
+              disabled={busy || !confidence || !helpfulness}
+              onClick={() => onSubmit({ confidenceAfter: confidence, explanationHelpfulness: helpfulness, feedbackText: feedback })}
+            >
+              {busy ? "SAVING…" : "SEE MY REPORT"}
+            </button>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function RatingRow({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+  return (
+    <div className="rating-row">
+      <span>{label}</span>
+      <div role="group" aria-label={`${label}, 1 to 5`}>
+        {[1, 2, 3, 4, 5].map((item) => (
+          <button
+            key={item}
+            className={value === item ? "is-selected" : ""}
+            onClick={() => onChange(item)}
+            aria-pressed={value === item}
+          >{item}</button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -521,6 +852,20 @@ function ResultOverlay({ result }: { result: ChallengeResult }) {
         <div><span>STREAK</span><strong>◆ {result.streak}</strong></div>
         <div><span>XP</span><strong>+{result.xpAwarded}</strong></div>
       </div>
+      {result.explanation ? (
+        <div className="explanation-card" aria-label={`${result.explanation.label} explanation`}>
+          <div><span>WHY</span><strong>{result.explanation.label}</strong></div>
+          <p>{result.explanation.summary}</p>
+          <ul>
+            {result.explanation.evidence.map((item) => (
+              <li key={item.name}>
+                <span>{item.name}</span><strong>{item.value}</strong><small>{item.interpretation}</small>
+              </li>
+            ))}
+          </ul>
+          <small>{result.explanation.caution}</small>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -558,7 +903,7 @@ function RankScreen({ rows, isGuest }: { rows: LeaderboardRow[]; isGuest: boolea
   );
 }
 
-function StatsScreen({ stats }: { stats: PlayerStats }) {
+function StatsScreen({ stats, learningReport }: { stats: PlayerStats; learningReport?: LearningReport }) {
   return (
     <section className="panel-screen">
       <div className="screen-heading"><span>PERFORMANCE</span><h1>Your edge</h1><p>Every call, including timeouts, shapes your accuracy.</p></div>
@@ -584,6 +929,22 @@ function StatsScreen({ stats }: { stats: PlayerStats }) {
             <strong>{difficulty}</strong><span><i style={{ width: `${data.accuracy}%` }} /></span><b>{data.played ? `${data.accuracy.toFixed(0)}%` : "—"}</b>
           </div>
         ))}
+      </div>
+      {learningReport?.complete ? <LearningReportCard report={learningReport} /> : null}
+    </section>
+  );
+}
+
+function LearningReportCard({ report }: { report: LearningReport }) {
+  const positive = report.accuracyDelta >= 0;
+  return (
+    <section className="learning-report-card" aria-label="50-call learning report">
+      <div><span>50-CALL REPORT</span><strong className={positive ? "is-positive" : ""}>{positive ? "+" : ""}{report.accuracyDelta.toFixed(1)}<small>pp</small></strong></div>
+      <p>Accuracy change from the matched 10-call diagnostic to the 10-call assessment.</p>
+      <div className="report-comparison">
+        <div><span>BEFORE</span><strong>{report.diagnostic.accuracy.toFixed(0)}%</strong><small>{report.diagnostic.correct}/{report.diagnostic.played} correct</small></div>
+        <i>→</i>
+        <div><span>AFTER</span><strong>{report.assessment.accuracy.toFixed(0)}%</strong><small>{report.assessment.correct}/{report.assessment.played} correct</small></div>
       </div>
     </section>
   );

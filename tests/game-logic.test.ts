@@ -11,8 +11,13 @@ import {
   validateDatasetDescriptor,
   type ChallengeImportRecord,
 } from "../lib/challenge-dataset";
-import { buildChartAnnotation, wilderAtr } from "../lib/chart-annotation";
+import { buildChartAnnotation, buildChartExplanation, wilderAtr } from "../lib/chart-annotation";
 import { levelForXp, weekStartUtc, xpForCorrect } from "../lib/game";
+import {
+  advanceLearningPhase,
+  learningProgress,
+  measurementTarget,
+} from "../lib/learning";
 
 function challengeFixture(): ChallengeImportRecord {
   const visible = Array.from({ length: 80 }, (_, i) => ({
@@ -166,4 +171,45 @@ test("classifies resistance, support, trend, and momentum fallbacks", () => {
   assert.equal(buildChartAnnotation(candlesFromCloses(fall))?.label, "SUPPORT");
   assert.equal(buildChartAnnotation(candlesFromCloses(pullback))?.label, "UPTREND");
   assert.equal(buildChartAnnotation(candlesFromCloses(momentum))?.label, "MOMENTUM");
+});
+
+test("builds the same matched 10-call measurement mix for diagnostic and assessment", () => {
+  for (const phase of ["DIAGNOSTIC", "ASSESSMENT"] as const) {
+    const first = Array.from({ length: 10 }, (_, slot) => measurementTarget("guest:test", phase, slot));
+    const second = Array.from({ length: 10 }, (_, slot) => measurementTarget("guest:test", phase, slot));
+    assert.deepEqual(first, second);
+    assert.equal(first.filter((target) => target.side === "BUY").length, 5);
+    assert.equal(first.filter((target) => target.side === "SELL").length, 5);
+    assert.deepEqual(
+      Object.fromEntries(["EASY", "NORMAL", "HARD", "INSANE"].map((difficulty) => [
+        difficulty,
+        first.filter((target) => target.difficulty === difficulty).length,
+      ])),
+      { EASY: 3, NORMAL: 4, HARD: 2, INSANE: 1 },
+    );
+  }
+});
+
+test("advances through the 10-30-10 learning program", () => {
+  assert.deepEqual(advanceLearningPhase("DIAGNOSTIC", 8), { phase: "DIAGNOSTIC", phaseIndex: 9 });
+  assert.deepEqual(advanceLearningPhase("DIAGNOSTIC", 9), { phase: "TRAINING", phaseIndex: 0 });
+  assert.deepEqual(advanceLearningPhase("TRAINING", 29), { phase: "ASSESSMENT", phaseIndex: 0 });
+  assert.deepEqual(advanceLearningPhase("ASSESSMENT", 9), { phase: "FREEPLAY", phaseIndex: 0 });
+  assert.equal(learningProgress("TRAINING", 0).overallCompleted, 10);
+  assert.equal(learningProgress("FREEPLAY", 0).coaching, true);
+});
+
+test("returns detailed evidence only from normalized visible candles", () => {
+  const candles = Array.from({ length: 80 }, (_, index) => ({
+    i: index,
+    o: index % 2 ? 99.9 : 100.1,
+    h: 100.5,
+    l: 99.5,
+    c: index % 2 ? 100.1 : 99.9,
+  }));
+  const explanation = buildChartExplanation(candles);
+  assert.equal(explanation?.label, "RANGE");
+  assert.equal(explanation?.evidence.length, 2);
+  assert.match(explanation?.caution || "", /not a guaranteed outcome/i);
+  assert.doesNotMatch(JSON.stringify(explanation), /BTC|USDT|interval|timestamp/i);
 });

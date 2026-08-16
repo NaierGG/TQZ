@@ -15,6 +15,20 @@
       "when": 1786766291965,
       "tag": "0001_bent_marvel_boy",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1786878257268,
+      "tag": "0002_motionless_rhodey",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1786878286528,
+      "tag": "0003_dashing_fabian_cortez",
+      "breakpoints": true
     }
   ]
 }

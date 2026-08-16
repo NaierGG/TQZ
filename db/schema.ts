@@ -62,22 +62,30 @@ export const challengeSourceFiles = sqliteTable(
   (table) => [primaryKey({ columns: [table.challengeId, table.fileName] })],
 );
 
-export const attempts = sqliteTable("attempts", {
-  id: text("id").primaryKey(),
-  userId: text("user_id").notNull(),
-  challengeId: text("challenge_id").notNull(),
-  status: text("status").notNull(),
-  preparedAt: integer("prepared_at").notNull(),
-  startedAt: integer("started_at"),
-  expiresAt: integer("expires_at"),
-  choice: text("choice"),
-  outcome: text("outcome"),
-  pnlPct: real("pnl_pct"),
-  xpAwarded: integer("xp_awarded").notNull().default(0),
-  difficultySnapshot: text("difficulty_snapshot").notNull(),
-  resultJson: text("result_json"),
-  resolvedAt: integer("resolved_at"),
-});
+export const attempts = sqliteTable(
+  "attempts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    challengeId: text("challenge_id").notNull(),
+    status: text("status").notNull(),
+    preparedAt: integer("prepared_at").notNull(),
+    startedAt: integer("started_at"),
+    expiresAt: integer("expires_at"),
+    choice: text("choice"),
+    outcome: text("outcome"),
+    pnlPct: real("pnl_pct"),
+    xpAwarded: integer("xp_awarded").notNull().default(0),
+    difficultySnapshot: text("difficulty_snapshot").notNull(),
+    resultJson: text("result_json"),
+    resolvedAt: integer("resolved_at"),
+    learningPhase: text("learning_phase"),
+    learningSlot: integer("learning_slot"),
+  },
+  (table) => [
+    index("attempts_learning_idx").on(table.userId, table.learningPhase, table.learningSlot),
+  ],
+);
 
 export const weeklyScores = sqliteTable(
   "weekly_scores",
@@ -95,4 +103,30 @@ export const analyticsEvents = sqliteTable("analytics_events", {
   eventName: text("event_name").notNull(),
   eventData: text("event_data").notNull().default("{}"),
   createdAt: integer("created_at").notNull(),
+});
+
+export const learningProgress = sqliteTable("learning_progress", {
+  userId: text("user_id").primaryKey(),
+  phase: text("phase").notNull().default("DIAGNOSTIC"),
+  phaseIndex: integer("phase_index").notNull().default(0),
+  diagnosticCorrect: integer("diagnostic_correct").notNull().default(0),
+  diagnosticTimeouts: integer("diagnostic_timeouts").notNull().default(0),
+  trainingCorrect: integer("training_correct").notNull().default(0),
+  trainingTimeouts: integer("training_timeouts").notNull().default(0),
+  assessmentCorrect: integer("assessment_correct").notNull().default(0),
+  assessmentTimeouts: integer("assessment_timeouts").notNull().default(0),
+  confidenceBefore: integer("confidence_before"),
+  confidenceAfter: integer("confidence_after"),
+  explanationHelpfulness: integer("explanation_helpfulness"),
+  feedbackText: text("feedback_text"),
+  startedAt: integer("started_at").notNull(),
+  completedAt: integer("completed_at"),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const betaAccessFailures = sqliteTable("beta_access_failures", {
+  key: text("key").primaryKey(),
+  windowStart: integer("window_start").notNull(),
+  failureCount: integer("failure_count").notNull().default(0),
+  blockedUntil: integer("blocked_until"),
 });

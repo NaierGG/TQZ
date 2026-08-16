@@ -15,17 +15,15 @@ async function render() {
   );
 }
 
-test("server-renders the Tqz product shell", async () => {
+test("server-renders the Tqz closed beta gate", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
   assert.match(html, /<title>Tqz — Call the next move<\/title>/i);
   assert.match(html, />Tqz</);
-  assert.match(html, /What happens next\?/);
-  assert.match(html, /aria-label="Open Tqz menu"/);
-  assert.match(html, /BUY\. Keyboard shortcut B/);
-  assert.match(html, /SELL\. Keyboard shortcut S/);
+  assert.match(html, /Tqz closed beta access/);
+  assert.match(html, /CHECKING ACCESS/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|BTC|ETH|USDT/i);
 });
 

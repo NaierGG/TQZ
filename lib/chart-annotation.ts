@@ -1,4 +1,4 @@
-import type { ChartAnnotation, NormalizedCandle } from "./game";
+import type { ChartAnnotation, ChartExplanation, NormalizedCandle } from "./game";
 
 const PLAY_HISTORY_COUNT = 50;
 const ATR_PERIOD = 14;
@@ -14,6 +14,10 @@ function ema(values: number[], period: number) {
     current = values[index] * multiplier + current * (1 - multiplier);
   }
   return current;
+}
+
+function normalizedPercent(delta: number, base: number) {
+  return base ? `${delta >= 0 ? "+" : ""}${((delta / base) * 100).toFixed(2)}%` : "0.00%";
 }
 
 function regression(values: number[]) {
@@ -123,5 +127,106 @@ export function buildChartAnnotation(candles: NormalizedCandle[]): ChartAnnotati
     endIndex: last.i,
     startValue: roundValue(momentumStart.c),
     endValue: roundValue(last.c),
+  };
+}
+
+export function buildChartExplanation(
+  candles: NormalizedCandle[],
+  annotation = buildChartAnnotation(candles),
+): ChartExplanation | undefined {
+  if (!annotation || candles.length < PLAY_HISTORY_COUNT) return undefined;
+  const history = candles.slice(-PLAY_HISTORY_COUNT);
+  const atr = wilderAtr(history);
+  if (!Number.isFinite(atr) || atr <= 0) return undefined;
+  const last = history.at(-1)!;
+  const recentTwenty = history.slice(-20);
+  const closes = history.map((candle) => candle.c);
+  const emaTwenty = ema(closes, 20);
+  const emaFifty = ema(closes, 50);
+  const trend = regression(recentTwenty.map((candle) => candle.c));
+  const caution = "Observed structure, not a guaranteed outcome.";
+
+  if (annotation.label === "RANGE") {
+    const width = annotation.high - annotation.low;
+    return {
+      label: annotation.label,
+      summary: "Recent candle bodies compressed inside a defined price box.",
+      evidence: [
+        {
+          name: "12-body width",
+          value: `${(width / atr).toFixed(2)} ATR`,
+          interpretation: "At or below the 4.50 ATR range threshold.",
+        },
+        {
+          name: "Box span",
+          value: normalizedPercent(width, last.c),
+          interpretation: "Measures the normalized distance between the box edges.",
+        },
+      ],
+      caution,
+    };
+  }
+
+  if (annotation.label === "RESISTANCE" || annotation.label === "SUPPORT") {
+    const reference = annotation.label === "RESISTANCE"
+      ? Math.max(...recentTwenty.map((candle) => candle.h))
+      : Math.min(...recentTwenty.map((candle) => candle.l));
+    const distance = Math.abs(reference - last.c);
+    return {
+      label: annotation.label,
+      summary: `The latest close is testing a recent 20-candle ${annotation.label.toLowerCase()} area.`,
+      evidence: [
+        {
+          name: "Close distance",
+          value: `${(distance / atr).toFixed(2)} ATR`,
+          interpretation: "Inside the 0.35 ATR proximity threshold.",
+        },
+        {
+          name: "Zone width",
+          value: `${((annotation.high - annotation.low) / atr).toFixed(2)} ATR`,
+          interpretation: "A narrow reaction area around the recent extreme.",
+        },
+      ],
+      caution,
+    };
+  }
+
+  if (annotation.label === "UPTREND" || annotation.label === "DOWNTREND") {
+    return {
+      label: annotation.label,
+      summary: "The moving-average order and 20-candle regression slope point the same way.",
+      evidence: [
+        {
+          name: "EMA20 vs EMA50",
+          value: `${emaTwenty.toFixed(2)} / ${emaFifty.toFixed(2)}`,
+          interpretation: emaTwenty > emaFifty ? "Short trend is above the long trend." : "Short trend is below the long trend.",
+        },
+        {
+          name: "20-candle slope",
+          value: `${trend.slope >= 0 ? "+" : ""}${trend.slope.toFixed(3)}`,
+          interpretation: trend.slope >= 0 ? "Regression rises per candle." : "Regression falls per candle.",
+        },
+      ],
+      caution,
+    };
+  }
+
+  const momentumStart = history.at(-11)!;
+  return {
+    label: annotation.label,
+    summary: "No stronger structure qualified, so the recent 10-candle close direction is highlighted.",
+    evidence: [
+      {
+        name: "10-candle move",
+        value: normalizedPercent(last.c - momentumStart.c, momentumStart.c),
+        interpretation: last.c >= momentumStart.c ? "Recent closes carried upward." : "Recent closes carried downward.",
+      },
+      {
+        name: "Move vs ATR",
+        value: `${(Math.abs(last.c - momentumStart.c) / atr).toFixed(2)} ATR`,
+        interpretation: "Compares directional travel with recent volatility.",
+      },
+    ],
+    caution,
   };
 }

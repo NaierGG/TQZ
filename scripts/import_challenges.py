@@ -1,4 +1,4 @@
-"""Upload a generated challenge bank to a protected Blind Chart deployment."""
+"""Upload a generated challenge bank to a protected Tqz deployment."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def post(url: str, token: str, payload: dict):
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "User-Agent": "BlindChartImporter/1.0",
+            "User-Agent": "TqzImporter/1.0",
         },
     )
     try:

@@ -2,6 +2,7 @@ export type Side = "BUY" | "SELL" | "TIMEOUT";
 export type TradeSide = Exclude<Side, "TIMEOUT">;
 export type Difficulty = "EASY" | "NORMAL" | "HARD" | "INSANE";
 export type Outcome = "CORRECT" | "WRONG" | "TIMEOUT";
+export type LearningPhase = "DIAGNOSTIC" | "TRAINING" | "ASSESSMENT" | "FREEPLAY";
 
 export type NormalizedCandle = {
   i: number;
@@ -31,15 +32,58 @@ export type ChartLineAnnotation = {
 
 export type ChartAnnotation = ChartZoneAnnotation | ChartLineAnnotation;
 
+export type ExplanationEvidence = {
+  name: string;
+  value: string;
+  interpretation: string;
+};
+
+export type ChartExplanation = {
+  label: ChartAnnotation["label"];
+  summary: string;
+  evidence: ExplanationEvidence[];
+  caution: string;
+};
+
+export type LearningProgress = {
+  phase: LearningPhase;
+  current: number;
+  total: number | null;
+  overallCompleted: number;
+  overallTotal: number;
+  coaching: boolean;
+};
+
+export type LearningScore = {
+  played: number;
+  correct: number;
+  timeouts: number;
+  accuracy: number;
+};
+
+export type LearningReport = {
+  diagnostic: LearningScore;
+  assessment: LearningScore;
+  accuracyDelta: number;
+  complete: boolean;
+  confidenceBefore: number | null;
+  confidenceAfter: number | null;
+  explanationHelpfulness: number | null;
+};
+
 export type PreparedChallenge = {
   token: string;
   candles: NormalizedCandle[];
   durationMs: number;
+  learning: LearningProgress;
 };
 
 export type ChallengeResult = {
   future: NormalizedCandle[];
   annotation?: ChartAnnotation;
+  explanation?: ChartExplanation;
+  learning: LearningProgress;
+  learningReport?: LearningReport;
   correctSide: TradeSide;
   choice: Side;
   outcome: Outcome;
