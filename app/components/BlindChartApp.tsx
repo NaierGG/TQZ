@@ -511,22 +511,21 @@ export function BlindChartApp() {
           {tab === "RANK" ? <RankScreen rows={leaderboard} isGuest={rankIsGuest} /> : null}
           {tab === "STATS" ? <StatsScreen stats={stats} /> : null}
           {tab === "PROFILE" ? <ProfileScreen profile={profile} /> : null}
+          <nav className="tabbar" aria-label="Main navigation">
+            {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item) => (
+              <button
+                key={item}
+                className={tab === item ? "is-active" : ""}
+                onClick={() => setTab(item)}
+                aria-current={tab === item ? "page" : undefined}
+                aria-label={item}
+              >
+                <span className={`nav-glyph nav-${item.toLowerCase()}`} aria-hidden="true" />
+                <span>{item}</span>
+              </button>
+            ))}
+          </nav>
         </div>
-
-        <nav className="tabbar" aria-label="Main navigation">
-          {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item) => (
-            <button
-              key={item}
-              className={tab === item ? "is-active" : ""}
-              onClick={() => setTab(item)}
-              aria-current={tab === item ? "page" : undefined}
-              aria-label={item}
-            >
-              <span className={`nav-glyph nav-${item.toLowerCase()}`} aria-hidden="true" />
-              <span>{item}</span>
-            </button>
-          ))}
-        </nav>
       </section>
     </main>
   );

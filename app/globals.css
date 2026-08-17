@@ -191,6 +191,8 @@ a:focus-visible {
 .hud-level { color: var(--acid) !important; }
 
 .content-area {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
   overflow: hidden;
 }
@@ -1050,7 +1052,7 @@ body,
 .ambient { display: none; }
 
 .phone-app {
-  grid-template-rows: 68px minmax(0, 1fr) auto;
+  grid-template-rows: 68px minmax(0, 1fr);
   width: min(100%, 500px);
   max-height: none;
   background: #000;
@@ -1145,7 +1147,7 @@ body,
 }
 
 @media (max-height: 710px) {
-  .phone-app { grid-template-rows: 58px minmax(0,1fr) auto; }
+  .phone-app { grid-template-rows: 58px minmax(0,1fr); }
   .play-screen { grid-template-rows: 24px clamp(300px, 48dvh, 340px) minmax(0,1fr); }
 }
 
