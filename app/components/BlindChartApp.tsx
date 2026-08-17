@@ -56,15 +56,11 @@ export function BlindChartApp() {
   const [rankIsGuest, setRankIsGuest] = useState(true);
   const [error, setError] = useState("");
   const [cardMotion, setCardMotion] = useState("");
-  const [menuOpen, setMenuOpen] = useState(false);
   const [notClearSent, setNotClearSent] = useState(false);
   const phaseRef = useRef<Phase>(phase);
   const attemptRef = useRef<string | null>(null);
   const startRequestedRef = useRef<string | null>(null);
   const touchStartRef = useRef(0);
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const menuCloseRef = useRef<HTMLButtonElement>(null);
-  const menuPanelRef = useRef<HTMLDivElement>(null);
   const sessionIdRef = useRef("");
 
   if (!sessionIdRef.current && typeof crypto !== "undefined") {
@@ -271,12 +267,6 @@ export function BlindChartApp() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && menuOpen) {
-        event.preventDefault();
-        closeMenu();
-        return;
-      }
-      if (menuOpen) return;
       if (tab !== "PLAY") return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.matches("input, textarea, select, [contenteditable='true']")) return;
@@ -294,31 +284,6 @@ export function BlindChartApp() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   });
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    menuCloseRef.current?.focus();
-    const panel = menuPanelRef.current;
-    if (!panel) return;
-    function trapFocus(event: KeyboardEvent) {
-      if (event.key !== "Tab") return;
-      const focusable = Array.from(
-        panel!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-      );
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable.at(-1)!;
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", trapFocus);
-    return () => document.removeEventListener("keydown", trapFocus);
-  }, [menuOpen]);
 
   useEffect(() => {
     if (tab === "RANK") {
@@ -364,22 +329,6 @@ export function BlindChartApp() {
     if (touchStartRef.current - end > 54) nextChart();
   }
 
-  function openMenu() {
-    if (tab === "PLAY" && phaseRef.current !== "RESULT" && phaseRef.current !== "ERROR") return;
-    setMenuOpen(true);
-  }
-
-  function closeMenu() {
-    setMenuOpen(false);
-    window.setTimeout(() => menuButtonRef.current?.focus(), 0);
-  }
-
-  function selectTab(nextTab: Tab) {
-    setTab(nextTab);
-    setMenuOpen(false);
-    window.setTimeout(() => menuButtonRef.current?.focus(), 0);
-  }
-
   async function submitInvite(event: React.FormEvent) {
     event.preventDefault();
     if (!inviteCode.trim() || gateBusy) return;
@@ -419,7 +368,6 @@ export function BlindChartApp() {
   }, [analysisMode, challenge, phase]);
 
   const timerProgress = Math.max(0, Math.min(1, remainingMs / 5000));
-  const menuAvailable = tab !== "PLAY" || phase === "RESULT" || phase === "ERROR";
   const handleChartReady = useCallback(() => {
     if (challenge) startPreparedChallenge(challenge);
   }, [challenge, startPreparedChallenge]);
@@ -452,16 +400,6 @@ export function BlindChartApp() {
               <span className="hud-streak"><i>◆</i> {profile.currentStreak}</span>
               <span className="hud-level">LV.{profile.level}</span>
             </div>
-            <button
-              ref={menuButtonRef}
-              className="menu-trigger"
-              onClick={openMenu}
-              disabled={!menuAvailable}
-              aria-label="Open Tqz menu"
-              aria-expanded={menuOpen}
-            >
-              <i /><i /><i />
-            </button>
           </div>
         </header>
 
@@ -575,32 +513,20 @@ export function BlindChartApp() {
           {tab === "PROFILE" ? <ProfileScreen profile={profile} /> : null}
         </div>
 
-        {menuOpen ? (
-          <div ref={menuPanelRef} className="menu-panel" role="dialog" aria-modal="true" aria-label="Tqz menu">
-            <button className="menu-backdrop" onClick={closeMenu} aria-label="Close menu" />
-            <div className="menu-sheet">
-              <div className="menu-heading">
-                <span>Tqz</span>
-                <button ref={menuCloseRef} onClick={closeMenu} aria-label="Close Tqz menu">×</button>
-              </div>
-              <nav aria-label="Main navigation">
-                {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item, index) => (
-                  <button
-                    key={item}
-                    className={tab === item ? "is-active" : ""}
-                    onClick={() => selectTab(item)}
-                    aria-current={tab === item ? "page" : undefined}
-                    aria-label={item}
-                  >
-                    <span>0{index + 1}</span>
-                    <strong>{item}</strong>
-                    <i>→</i>
-                  </button>
-                ))}
-              </nav>
-            </div>
-          </div>
-        ) : null}
+        <nav className="tabbar" aria-label="Main navigation">
+          {(["PLAY", "RANK", "STATS", "PROFILE"] as Tab[]).map((item) => (
+            <button
+              key={item}
+              className={tab === item ? "is-active" : ""}
+              onClick={() => setTab(item)}
+              aria-current={tab === item ? "page" : undefined}
+              aria-label={item}
+            >
+              <span className={`nav-glyph nav-${item.toLowerCase()}`} aria-hidden="true" />
+              <span>{item}</span>
+            </button>
+          ))}
+        </nav>
       </section>
     </main>
   );
