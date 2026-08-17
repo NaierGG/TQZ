@@ -1276,7 +1276,12 @@ body,
   font-size: 23px;
   cursor: pointer;
 }
-.menu-sheet nav { display: grid; gap: 0; margin-top: 50px; }
+.menu-sheet nav {
+  display: grid;
+  gap: 0;
+  margin-top: auto;
+  margin-bottom: clamp(24px, 7dvh, 64px);
+}
 .menu-sheet nav button {
   display: grid;
   grid-template-columns: 32px 1fr auto;
