@@ -7,8 +7,6 @@ import {
   levelForXp,
   type ChallengeResult,
   type LeaderboardRow,
-  type LearningProgress,
-  type LearningReport,
   type PlayerProfile,
   type PlayerStats,
   type PreparedChallenge,
@@ -22,15 +20,8 @@ import {
 import { synchronizedRemainingMs } from "../../lib/server-timer";
 
 type Tab = "PLAY" | "RANK" | "STATS" | "PROFILE";
-type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "EXPLAINING" | "REVEALING" | "RESULT" | "ERROR";
+type Phase = "LOADING" | "CHOOSING" | "SUBMITTING" | "REVEALING" | "RESULT" | "ERROR";
 type BetaStatus = "CHECKING" | "LOCKED" | "AUTHORIZED";
-
-type LearningState = {
-  progress: LearningProgress;
-  report: LearningReport;
-  needsBaselineSurvey: boolean;
-  needsCompletionSurvey: boolean;
-};
 
 const DEFAULT_PROFILE: PlayerProfile = {
   id: "",
@@ -49,15 +40,10 @@ export function BlindChartApp() {
   const [inviteCode, setInviteCode] = useState("");
   const [gateError, setGateError] = useState("");
   const [gateBusy, setGateBusy] = useState(false);
-  const [learningState, setLearningState] = useState<LearningState | null>(null);
-  const [surveyBusy, setSurveyBusy] = useState(false);
-  const [completionOpen, setCompletionOpen] = useState(false);
-  const [completionSubmitted, setCompletionSubmitted] = useState(false);
-  const [dailyCompleteOpen, setDailyCompleteOpen] = useState(false);
-  const [dailyCheckBusy, setDailyCheckBusy] = useState(false);
   const [tab, setTab] = useState<Tab>("PLAY");
   const [phase, setPhase] = useState<Phase>("LOADING");
   const [challenge, setChallenge] = useState<PreparedChallenge | null>(null);
+  const [prefetchedChallenge, setPrefetchedChallenge] = useState<PreparedChallenge | null>(null);
   const [timerDeadline, setTimerDeadline] = useState(0);
   const [remainingMs, setRemainingMs] = useState(5000);
   const [choice, setChoice] = useState<Side | null>(null);
@@ -71,8 +57,10 @@ export function BlindChartApp() {
   const [error, setError] = useState("");
   const [cardMotion, setCardMotion] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [notClearSent, setNotClearSent] = useState(false);
   const phaseRef = useRef<Phase>(phase);
   const attemptRef = useRef<string | null>(null);
+  const startRequestedRef = useRef<string | null>(null);
   const touchStartRef = useRef(0);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuCloseRef = useRef<HTMLButtonElement>(null);
@@ -96,15 +84,7 @@ export function BlindChartApp() {
     if (statsResponse.ok) setStats(await statsResponse.json());
   }, []);
 
-  const loadLearning = useCallback(async () => {
-    const response = await fetch("/api/beta/progress");
-    if (!response.ok) throw new Error((await response.json()).error);
-    const state = (await response.json()) as LearningState;
-    setLearningState(state);
-    return state;
-  }, []);
-
-  const loadChallenge = useCallback(async () => {
+  const activatePrepared = useCallback((prepared: PreparedChallenge) => {
     setPhase("LOADING");
     phaseRef.current = "LOADING";
     setError("");
@@ -112,20 +92,34 @@ export function BlindChartApp() {
     setResult(null);
     setRevealed(0);
     setAnalysisMode(false);
+    setNotClearSent(false);
     setTimerDeadline(0);
     setRemainingMs(5000);
+    attemptRef.current = null;
+    startRequestedRef.current = null;
+    setChallenge(prepared);
+  }, []);
+
+  const loadChallenge = useCallback(async () => {
+    setPhase("LOADING");
+    phaseRef.current = "LOADING";
+    setError("");
     try {
       const preparedResponse = await fetch("/api/challenges/prepare", { method: "POST" });
-      if (preparedResponse.status === 423) {
-        const state = await loadLearning();
-        setDailyCompleteOpen(state.progress.dayLocked);
-        return;
-      }
       if (!preparedResponse.ok) throw new Error((await preparedResponse.json()).error);
       const prepared = (await preparedResponse.json()) as PreparedChallenge;
-      setChallenge(prepared);
-      setLearningState((current) => current ? { ...current, progress: prepared.learning } : current);
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      activatePrepared(prepared);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The next chart could not be loaded.");
+      phaseRef.current = "ERROR";
+      setPhase("ERROR");
+    }
+  }, [activatePrepared]);
+
+  const startPreparedChallenge = useCallback(async (prepared: PreparedChallenge) => {
+    if (phaseRef.current !== "LOADING" || startRequestedRef.current === prepared.token) return;
+    startRequestedRef.current = prepared.token;
+    try {
       const requestStartedAt = performance.now();
       const startResponse = await fetch(`/api/challenges/${prepared.token}/start`, {
         method: "POST",
@@ -150,17 +144,13 @@ export function BlindChartApp() {
       phaseRef.current = "ERROR";
       setPhase("ERROR");
     }
-  }, [loadLearning]);
+  }, []);
 
   const beginAuthorizedSession = useCallback(async () => {
     setBetaStatus("AUTHORIZED");
-    const state = await loadLearning();
     await loadPlayer();
-    if (!state.needsBaselineSurvey) {
-      setDailyCompleteOpen(state.progress.dayLocked);
-      if (!state.progress.dayLocked) await loadChallenge();
-    }
-  }, [loadChallenge, loadLearning, loadPlayer]);
+    await loadChallenge();
+  }, [loadChallenge, loadPlayer]);
 
   useEffect(() => {
     const startup = window.setTimeout(async () => {
@@ -195,14 +185,6 @@ export function BlindChartApp() {
       if (!response.ok) throw new Error((await response.json()).error);
       const scored = (await response.json()) as ChallengeResult & { stats?: PlayerStats };
       setResult(scored);
-      setLearningState((current) => current ? {
-        ...current,
-        progress: scored.learning,
-        report: scored.learningReport || current.report,
-        needsCompletionSurvey: scored.learning.phase === "FREEPLAY"
-          ? (scored.learningReport?.confidenceAfter ?? current.report.confidenceAfter) === null
-          : current.needsCompletionSurvey,
-      } : current);
       if (scored.stats) setStats(scored.stats);
       setProfile((current) => ({
         ...current,
@@ -212,9 +194,8 @@ export function BlindChartApp() {
         longestStreak: Math.max(current.longestStreak, scored.streak),
       }));
       setRevealed(0);
-      const nextPhase = scored.annotation ? "EXPLAINING" : "REVEALING";
-      phaseRef.current = nextPhase;
-      setPhase(nextPhase);
+      phaseRef.current = "REVEALING";
+      setPhase("REVEALING");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Your call could not be scored.");
       phaseRef.current = "ERROR";
@@ -234,16 +215,6 @@ export function BlindChartApp() {
     }, 40);
     return () => clearInterval(timer);
   }, [timerDeadline, phase, submitChoice]);
-
-  useEffect(() => {
-    if (phase !== "EXPLAINING") return;
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => {
-      phaseRef.current = "REVEALING";
-      setPhase("REVEALING");
-    }, reduceMotion ? 120 : 900);
-    return () => window.clearTimeout(timer);
-  }, [phase]);
 
   useEffect(() => {
     if (phase !== "REVEALING" || !result) return;
@@ -282,6 +253,21 @@ export function BlindChartApp() {
     }, reduceMotion ? 18 : 100);
     return () => clearInterval(timer);
   }, [challenge, phase, result]);
+
+  useEffect(() => {
+    if (phase !== "RESULT" || prefetchedChallenge) return;
+    let cancelled = false;
+    fetch("/api/challenges/prepare", { method: "POST" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error((await response.json()).error);
+        return response.json() as Promise<PreparedChallenge>;
+      })
+      .then((prepared) => {
+        if (!cancelled) setPrefetchedChallenge(prepared);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [phase, prefetchedChallenge]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -350,14 +336,6 @@ export function BlindChartApp() {
 
   function nextChart() {
     if (phaseRef.current !== "RESULT") return;
-    if (learningState?.needsCompletionSurvey) {
-      setCompletionOpen(true);
-      return;
-    }
-    if (result?.learning.dayLocked) {
-      setDailyCompleteOpen(true);
-      return;
-    }
     setCardMotion("is-exiting");
     fetch("/api/events", {
       method: "POST",
@@ -366,7 +344,13 @@ export function BlindChartApp() {
     }).catch(() => undefined);
     setTimeout(() => {
       setCardMotion("is-entering");
-      loadChallenge();
+      if (prefetchedChallenge) {
+        const prepared = prefetchedChallenge;
+        setPrefetchedChallenge(null);
+        activatePrepared(prepared);
+      } else {
+        loadChallenge();
+      }
       setTimeout(() => setCardMotion(""), 260);
     }, 180);
   }
@@ -417,64 +401,6 @@ export function BlindChartApp() {
     }
   }
 
-  async function submitBaseline(value: number) {
-    if (surveyBusy) return;
-    setSurveyBusy(true);
-    try {
-      const response = await fetch("/api/beta/progress", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confidenceBefore: value }),
-      });
-      if (!response.ok) throw new Error((await response.json()).error);
-      const state = await response.json() as LearningState;
-      setLearningState(state);
-      await loadChallenge();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to save your baseline.");
-    } finally {
-      setSurveyBusy(false);
-    }
-  }
-
-  async function checkDailyUnlock() {
-    if (dailyCheckBusy) return;
-    setDailyCheckBusy(true);
-    try {
-      const state = await loadLearning();
-      if (!state.progress.dayLocked) {
-        setDailyCompleteOpen(false);
-        await loadChallenge();
-      }
-    } finally {
-      setDailyCheckBusy(false);
-    }
-  }
-
-  async function submitCompletionReview(payload: {
-    confidenceAfter: number;
-    explanationHelpfulness: number;
-    feedbackText: string;
-  }) {
-    if (surveyBusy) return;
-    setSurveyBusy(true);
-    try {
-      const response = await fetch("/api/beta/progress", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) throw new Error((await response.json()).error);
-      const state = await response.json() as LearningState;
-      setLearningState(state);
-      setCompletionSubmitted(true);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to save your final review.");
-    } finally {
-      setSurveyBusy(false);
-    }
-  }
-
   const displayedCandles = useMemo(() => {
     if (!challenge) return [];
     const useAnalysisHistory = analysisMode && phase === "CHOOSING";
@@ -494,7 +420,9 @@ export function BlindChartApp() {
 
   const timerProgress = Math.max(0, Math.min(1, remainingMs / 5000));
   const menuAvailable = tab !== "PLAY" || phase === "RESULT" || phase === "ERROR";
-  const activeLearning = challenge?.learning || result?.learning || learningState?.progress;
+  const handleChartReady = useCallback(() => {
+    if (challenge) startPreparedChallenge(challenge);
+  }, [challenge, startPreparedChallenge]);
 
   if (betaStatus !== "AUTHORIZED") {
     return (
@@ -505,28 +433,6 @@ export function BlindChartApp() {
         busy={gateBusy}
         onCodeChange={setInviteCode}
         onSubmit={submitInvite}
-      />
-    );
-  }
-
-  if (learningState?.needsBaselineSurvey) {
-    return (
-      <ConfidenceCheck
-        eyebrow="BEFORE YOU START"
-        title="How confident are you reading charts?"
-        detail="Pick your current level. After 50 blind calls, Tqz will measure the change."
-        busy={surveyBusy}
-        onChoose={submitBaseline}
-      />
-    );
-  }
-
-  if (dailyCompleteOpen && learningState?.progress.dayLocked) {
-    return (
-      <DailyComplete
-        progress={learningState.progress}
-        busy={dailyCheckBusy}
-        onCheck={checkDailyUnlock}
       />
     );
   }
@@ -568,13 +474,9 @@ export function BlindChartApp() {
               aria-live="polite"
             >
               <div className="play-kicker">
-                <span>
-                  {activeLearning?.phase !== "FREEPLAY" ? `DAY ${activeLearning?.programDay || 1} · ` : ""}
-                  {activeLearning?.phase || "BLIND"}
-                  {activeLearning?.total ? ` ${String(activeLearning.current).padStart(2, "0")}/${activeLearning.total}` : ` ${String(stats.played + 1).padStart(2, "0")}`}
-                </span>
+                <span>ROUND {String(stats.played + 1).padStart(2, "0")}</span>
                 <span className={`live-dot ${phase === "CHOOSING" ? "is-live" : ""}`}>
-                  <i /> {phase === "CHOOSING" ? "LIVE" : phase === "EXPLAINING" ? "SETUP" : phase === "REVEALING" ? "REVEAL" : "BLIND"}
+                  <i /> {phase === "CHOOSING" ? "LIVE" : phase === "REVEALING" ? "REVEAL" : "BLIND"}
                 </span>
               </div>
 
@@ -583,13 +485,16 @@ export function BlindChartApp() {
                   <CandleChart
                     candles={displayedCandles}
                     historyCount={displayedHistoryCount}
-                    futureCount={FUTURE_CANDLE_COUNT}
+                    futureCount={result?.future.length ?? FUTURE_CANDLE_COUNT}
                     interactive={analysisMode && phase === "CHOOSING"}
-                    showBarriers={phase === "REVEALING" || phase === "RESULT"}
-                    showAnnotation={phase === "EXPLAINING"}
+                    showBarriers={Boolean(result?.barrierPct) && (phase === "REVEALING" || phase === "RESULT")}
+                    showOutcome={Boolean(result?.setupType) && (phase === "REVEALING" || phase === "RESULT")}
+                    showAnnotation={phase === "RESULT"}
                     annotation={result?.annotation}
                     barrierPct={result?.barrierPct}
                     hitIndex={result?.hitIndex}
+                    marketMovePct={result?.marketMovePct}
+                    onReady={handleChartReady}
                     onAnalysisModeChange={(active) => {
                       if (phaseRef.current !== "CHOOSING") return;
                       setAnalysisMode(active);
@@ -618,39 +523,43 @@ export function BlindChartApp() {
                     <button onClick={loadChallenge}>TRY AGAIN</button>
                   </div>
                 ) : null}
-                {phase === "RESULT" && result ? <ResultOverlay result={result} /> : null}
-                {phase === "EXPLAINING" && result?.annotation ? (
-                  <span className="sr-only" role="status">Chart setup: {result.annotation.label}</span>
-                ) : null}
               </div>
 
               <div className="decision-zone">
-                <div className="timer-row">
-                  <span className="question">
-                    {phase === "RESULT" ? "The move is locked." : phase === "EXPLAINING" ? "Read the setup." : phase === "REVEALING" ? "Watch the move." : "What happens next?"}
-                  </span>
-                  <span className={`timer-number ${remainingMs < 1500 && phase === "CHOOSING" ? "is-urgent" : ""}`}>
-                    {phase === "CHOOSING" ? (remainingMs / 1000).toFixed(1) : "—"}
-                  </span>
-                </div>
-                <div className="timer-track" aria-hidden="true">
-                  <span style={{ transform: `scaleX(${phase === "CHOOSING" ? timerProgress : 0})` }} />
-                </div>
-
-                <div className="choice-grid">
-                  <ChoiceButton
-                    side="BUY"
-                    disabled={phase !== "CHOOSING"}
-                    selected={choice === "BUY"}
-                    onChoose={submitChoice}
+                {phase === "RESULT" && result ? (
+                  <ResultOverlay
+                    result={result}
+                    notClearSent={notClearSent}
+                    onNotClear={() => {
+                      if (notClearSent) return;
+                      setNotClearSent(true);
+                      fetch("/api/events", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          name: "challenge_not_clear",
+                          data: { attemptId: attemptRef.current, setupType: result.setupType, sessionId: sessionIdRef.current },
+                        }),
+                      }).catch(() => setNotClearSent(false));
+                    }}
                   />
-                  <ChoiceButton
-                    side="SELL"
-                    disabled={phase !== "CHOOSING"}
-                    selected={choice === "SELL"}
-                    onChoose={submitChoice}
-                  />
-                </div>
+                ) : (
+                  <>
+                    <div className="timer-row">
+                      <span className="question">{phase === "REVEALING" ? "Watch the move." : "What happens next?"}</span>
+                      <span className={`timer-number ${remainingMs < 1500 && phase === "CHOOSING" ? "is-urgent" : ""}`}>
+                        {phase === "CHOOSING" ? (remainingMs / 1000).toFixed(1) : "—"}
+                      </span>
+                    </div>
+                    <div className="timer-track" aria-hidden="true">
+                      <span style={{ transform: `scaleX(${phase === "CHOOSING" ? timerProgress : 0})` }} />
+                    </div>
+                    <div className="choice-grid">
+                      <ChoiceButton side="BUY" disabled={phase !== "CHOOSING"} selected={choice === "BUY"} onChoose={submitChoice} />
+                      <ChoiceButton side="SELL" disabled={phase !== "CHOOSING"} selected={choice === "SELL"} onChoose={submitChoice} />
+                    </div>
+                  </>
+                )}
                 <button
                   className={`swipe-next ${phase === "RESULT" ? "is-ready" : ""}`}
                   onClick={nextChart}
@@ -662,7 +571,7 @@ export function BlindChartApp() {
             </section>
           ) : null}
           {tab === "RANK" ? <RankScreen rows={leaderboard} isGuest={rankIsGuest} /> : null}
-          {tab === "STATS" ? <StatsScreen stats={stats} learningReport={learningState?.report} /> : null}
+          {tab === "STATS" ? <StatsScreen stats={stats} /> : null}
           {tab === "PROFILE" ? <ProfileScreen profile={profile} /> : null}
         </div>
 
@@ -692,19 +601,6 @@ export function BlindChartApp() {
             </div>
           </div>
         ) : null}
-        {completionOpen && learningState ? (
-          <CompletionReview
-            report={learningState.report}
-            busy={surveyBusy}
-            submitted={completionSubmitted}
-            onSubmit={submitCompletionReview}
-            onContinue={() => {
-              setCompletionOpen(false);
-              setCompletionSubmitted(false);
-              nextChart();
-            }}
-          />
-        ) : null}
       </section>
     </main>
   );
@@ -733,9 +629,9 @@ function BetaGate({
           <div className="beta-checking" role="status"><span className="loader" /> CHECKING ACCESS</div>
         ) : (
           <form onSubmit={onSubmit}>
-            <span className="beta-kicker">7-DAY LEARNING BETA</span>
+            <span className="beta-kicker">INFINITE CHART REELS</span>
             <h1>Read the chart.<br />Call the move.</h1>
-            <p>Return across seven days: ten calls to measure you, thirty to train you, ten to test retention.</p>
+            <p>Thirty candles. Five seconds. Call BUY or SELL, then watch the real move unfold.</p>
             <label htmlFor="beta-code">INVITE CODE</label>
             <input
               id="beta-code"
@@ -754,140 +650,6 @@ function BetaGate({
         )}
       </section>
     </main>
-  );
-}
-
-function ConfidenceCheck({
-  eyebrow,
-  title,
-  detail,
-  busy,
-  onChoose,
-}: {
-  eyebrow: string;
-  title: string;
-  detail: string;
-  busy: boolean;
-  onChoose: (value: number) => void;
-}) {
-  return (
-    <main className="app-stage beta-stage">
-      <section className="confidence-card" aria-labelledby="confidence-title">
-        <span>{eyebrow}</span>
-        <h1 id="confidence-title">{title}</h1>
-        <p>{detail}</p>
-        <div role="group" aria-label="Confidence from 1 to 5">
-          {[1, 2, 3, 4, 5].map((value) => (
-            <button key={value} onClick={() => onChoose(value)} disabled={busy} aria-label={`Confidence ${value} of 5`}>
-              <strong>{value}</strong><small>{value === 1 ? "NEW" : value === 5 ? "SHARP" : ""}</small>
-            </button>
-          ))}
-        </div>
-        <small>There is no right answer. This only anchors your before-and-after report.</small>
-      </section>
-    </main>
-  );
-}
-
-function DailyComplete({
-  progress,
-  busy,
-  onCheck,
-}: {
-  progress: LearningProgress;
-  busy: boolean;
-  onCheck: () => void;
-}) {
-  const unlock = progress.lockedUntil
-    ? new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(progress.lockedUntil)
-    : "tomorrow";
-  return (
-    <main className="app-stage beta-stage">
-      <section className="daily-complete-card" aria-labelledby="daily-complete-title">
-        <div className="beta-brand"><span className="brand-mark"><i /><i /><i /></span><strong>Tqz</strong></div>
-        <span>DAY {progress.programDay} COMPLETE</span>
-        <h1 id="daily-complete-title">Let the pattern settle.</h1>
-        <p>Tqz spaces practice across seven days so the final assessment measures retention, not short-term repetition.</p>
-        <div className="daily-progress">
-          <div><span>TODAY</span><strong>{progress.dailyCompleted}/{progress.dailyTarget}</strong></div>
-          <div><span>PROGRAM</span><strong>{progress.overallCompleted}/{progress.overallTotal}</strong></div>
-        </div>
-        <small>NEXT SESSION · {unlock.toUpperCase()}</small>
-        <button onClick={onCheck} disabled={busy}>{busy ? "CHECKING…" : "CHECK AGAIN"}</button>
-      </section>
-    </main>
-  );
-}
-
-function CompletionReview({
-  report,
-  busy,
-  submitted,
-  onSubmit,
-  onContinue,
-}: {
-  report: LearningReport;
-  busy: boolean;
-  submitted: boolean;
-  onSubmit: (payload: { confidenceAfter: number; explanationHelpfulness: number; feedbackText: string }) => void;
-  onContinue: () => void;
-}) {
-  const [confidence, setConfidence] = useState(0);
-  const [helpfulness, setHelpfulness] = useState(0);
-  const [feedback, setFeedback] = useState("");
-  return (
-    <div className="completion-layer" role="dialog" aria-modal="true" aria-labelledby="completion-title">
-      <section className="completion-card">
-        {submitted ? (
-          <>
-            <span>YOUR RESULT</span>
-            <h1 id="completion-title">50 calls complete.</h1>
-            <LearningReportCard report={report} />
-            <button className="completion-primary" onClick={onContinue}>CONTINUE TO FREEPLAY</button>
-          </>
-        ) : (
-          <>
-            <span>FINAL CHECK</span>
-            <h1 id="completion-title">Did the chart get clearer?</h1>
-            <RatingRow label="CONFIDENCE NOW" value={confidence} onChange={setConfidence} />
-            <RatingRow label="EXPLANATIONS HELPED" value={helpfulness} onChange={setHelpfulness} />
-            <label htmlFor="beta-feedback">ONE THING THAT FELT UNCLEAR <small>OPTIONAL</small></label>
-            <textarea
-              id="beta-feedback"
-              value={feedback}
-              onChange={(event) => setFeedback(event.target.value.slice(0, 280))}
-              maxLength={280}
-              placeholder="Tell us what slowed you down."
-            />
-            <button
-              className="completion-primary"
-              disabled={busy || !confidence || !helpfulness}
-              onClick={() => onSubmit({ confidenceAfter: confidence, explanationHelpfulness: helpfulness, feedbackText: feedback })}
-            >
-              {busy ? "SAVING…" : "SEE MY REPORT"}
-            </button>
-          </>
-        )}
-      </section>
-    </div>
-  );
-}
-
-function RatingRow({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
-  return (
-    <div className="rating-row">
-      <span>{label}</span>
-      <div role="group" aria-label={`${label}, 1 to 5`}>
-        {[1, 2, 3, 4, 5].map((item) => (
-          <button
-            key={item}
-            className={value === item ? "is-selected" : ""}
-            onClick={() => onChange(item)}
-            aria-pressed={value === item}
-          >{item}</button>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -916,16 +678,26 @@ function ChoiceButton({
   );
 }
 
-function ResultOverlay({ result }: { result: ChallengeResult }) {
+function ResultOverlay({
+  result,
+  notClearSent,
+  onNotClear,
+}: {
+  result: ChallengeResult;
+  notClearSent: boolean;
+  onNotClear: () => void;
+}) {
   const tone = result.outcome === "CORRECT" ? "correct" : result.outcome === "TIMEOUT" ? "timeout" : "wrong";
   const title = result.outcome === "TIMEOUT" ? "TIME'S UP" : result.outcome;
   const call = result.choice === "TIMEOUT" ? "NO CALL" : `${result.choice} CALL`;
   return (
-    <div className={`result-overlay ${tone}`} role="status">
-      <div className="result-symbol">{result.outcome === "CORRECT" ? "✓" : result.outcome === "TIMEOUT" ? "⌛" : "×"}</div>
-      <div className="result-copy">
-        <span>{result.difficulty} · {call}</span>
-        <strong>{title}</strong>
+    <div className={`result-overlay result-panel ${tone}`} role="status">
+      <div className="result-summary">
+        <div className="result-symbol">{result.outcome === "CORRECT" ? "✓" : result.outcome === "TIMEOUT" ? "⌛" : "×"}</div>
+        <div className="result-copy">
+          <span>{result.difficulty} · {call}</span>
+          <strong>{title}</strong>
+        </div>
       </div>
       <div className="result-metrics">
         <div><span>P&amp;L</span><strong>{result.pnlPct === null ? "—" : `${result.pnlPct > 0 ? "+" : ""}${result.pnlPct.toFixed(2)}%`}</strong></div>
@@ -951,6 +723,9 @@ function ResultOverlay({ result }: { result: ChallengeResult }) {
           <small>{result.explanation.caution}</small>
         </div>
       ) : null}
+      <button className="not-clear-button" onClick={onNotClear} disabled={notClearSent}>
+        {notClearSent ? "FEEDBACK SAVED" : "NOT CLEAR?"}
+      </button>
     </div>
   );
 }
@@ -988,7 +763,7 @@ function RankScreen({ rows, isGuest }: { rows: LeaderboardRow[]; isGuest: boolea
   );
 }
 
-function StatsScreen({ stats, learningReport }: { stats: PlayerStats; learningReport?: LearningReport }) {
+function StatsScreen({ stats }: { stats: PlayerStats }) {
   return (
     <section className="panel-screen">
       <div className="screen-heading"><span>PERFORMANCE</span><h1>Your edge</h1><p>Every call, including timeouts, shapes your accuracy.</p></div>
@@ -1014,22 +789,6 @@ function StatsScreen({ stats, learningReport }: { stats: PlayerStats; learningRe
             <strong>{difficulty}</strong><span><i style={{ width: `${data.accuracy}%` }} /></span><b>{data.played ? `${data.accuracy.toFixed(0)}% · ${data.played}` : "—"}</b>
           </div>
         ))}
-      </div>
-      {learningReport?.complete ? <LearningReportCard report={learningReport} /> : null}
-    </section>
-  );
-}
-
-function LearningReportCard({ report }: { report: LearningReport }) {
-  const positive = report.accuracyDelta >= 0;
-  return (
-    <section className="learning-report-card" aria-label="50-call learning report">
-      <div><span>50-CALL REPORT</span><strong className={positive ? "is-positive" : ""}>{positive ? "+" : ""}{report.accuracyDelta.toFixed(1)}<small>pp</small></strong></div>
-      <p>Accuracy change from the matched 10-call diagnostic to the 10-call assessment.</p>
-      <div className="report-comparison">
-        <div><span>BEFORE</span><strong>{report.diagnostic.accuracy.toFixed(0)}%</strong><small>{report.diagnostic.correct}/{report.diagnostic.played} correct</small></div>
-        <i>→</i>
-        <div><span>AFTER</span><strong>{report.assessment.accuracy.toFixed(0)}%</strong><small>{report.assessment.correct}/{report.assessment.played} correct</small></div>
       </div>
     </section>
   );

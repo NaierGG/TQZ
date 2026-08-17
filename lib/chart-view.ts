@@ -1,8 +1,8 @@
 import type { NormalizedCandle } from "./game";
 
-export const PLAY_HISTORY_COUNT = 50;
+export const PLAY_HISTORY_COUNT = 30;
 export const ANALYSIS_HISTORY_COUNT = 80;
-export const FUTURE_CANDLE_COUNT = 15;
+export const FUTURE_CANDLE_COUNT = 10;
 
 const LOGICAL_LEFT_PADDING = 2;
 const LOGICAL_RIGHT_PADDING = 1;

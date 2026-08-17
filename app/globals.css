@@ -1353,3 +1353,75 @@ body,
   .chart-annotation-label,
   .menu-sheet { animation: none; }
 }
+
+/* Clear-direction Reel result panel */
+.decision-zone:has(.result-panel) {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+}
+
+.decision-zone .result-panel,
+.decision-zone .result-overlay:has(.explanation-card) {
+  position: static;
+  inset: auto;
+  display: grid;
+  width: 100%;
+  max-height: none;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 7px 10px;
+  padding: 9px 11px;
+  overflow: visible;
+  border: 1px solid rgba(255,255,255,.11);
+  border-radius: 12px;
+  background: #070707;
+  text-align: left;
+}
+
+.result-summary { display: flex; align-items: center; gap: 8px; }
+.decision-zone .result-panel .result-symbol { width: 30px; height: 30px; font-size: 15px; }
+.decision-zone .result-panel .result-copy { text-align: left; }
+.decision-zone .result-panel .result-copy span { font-size: 7px; }
+.decision-zone .result-panel .result-copy strong { font-size: 22px; line-height: .92; }
+.decision-zone .result-panel .result-metrics {
+  width: 100%;
+  margin: 0;
+  border-radius: 8px;
+}
+.decision-zone .result-panel .result-metrics div { padding: 6px 5px; }
+.decision-zone .result-panel .explanation-card {
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  text-align: left;
+}
+.decision-zone .result-panel .explanation-card > p { margin: 3px 0; font-size: 8px; line-height: 1.35; }
+.decision-zone .result-panel .explanation-outcome { margin-top: 4px; padding: 5px 7px; }
+.decision-zone .result-panel .directional-context { display: none; }
+.decision-zone .result-panel .explanation-card details { margin-top: 3px; }
+.not-clear-button {
+  grid-column: 1 / -1;
+  justify-self: end;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #666c66;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: .1em;
+  cursor: pointer;
+}
+.not-clear-button:disabled { color: #3dff50; cursor: default; }
+
+@media (max-height: 710px) {
+  .decision-zone .result-panel,
+  .decision-zone .result-overlay:has(.explanation-card) { gap: 4px 8px; padding: 6px 9px; }
+  .decision-zone .result-panel .explanation-card > p { display: none; }
+  .decision-zone .result-panel .explanation-card { padding: 5px 7px; }
+  .decision-zone .result-panel .explanation-outcome { margin-top: 0; }
+}

@@ -3,7 +3,6 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 import {
-  DATASET_INTERVALS,
   type ChallengeImportRecord,
   validateChallengeImport,
   validateDatasetDescriptor,
@@ -11,11 +10,35 @@ import {
 
 type GeneratedManifest = {
   datasetId: string;
+  ruleVersion: "clear-direction-v2";
   cutoffMonth: string;
   allowlist: string[];
   challengeCount: number;
+  historyCount: 80;
+  futureCount: 10;
   outputSha256: string;
 };
+
+const EXPECTED_GROUPS: Record<string, number> = {
+  "15m|BUY|CONTINUATION": 700,
+  "15m|SELL|CONTINUATION": 700,
+  "15m|BUY|REVERSAL": 175,
+  "15m|SELL|REVERSAL": 175,
+  "1h|BUY|CONTINUATION": 700,
+  "1h|SELL|CONTINUATION": 700,
+  "1h|BUY|REVERSAL": 175,
+  "1h|SELL|REVERSAL": 175,
+  "4h|BUY|CONTINUATION": 500,
+  "4h|SELL|CONTINUATION": 500,
+  "4h|BUY|REVERSAL": 125,
+  "4h|SELL|REVERSAL": 125,
+  "1d|BUY|CONTINUATION": 100,
+  "1d|SELL|CONTINUATION": 100,
+  "1d|BUY|REVERSAL": 25,
+  "1d|SELL|REVERSAL": 25,
+};
+
+const INTERVAL_MS = { "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 } as const;
 
 async function main() {
   const challengePath = process.argv[2];
@@ -32,10 +55,15 @@ async function main() {
     cutoffMonth: manifest.cutoffMonth,
     allowlist: manifest.allowlist,
     manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"),
+    ruleVersion: manifest.ruleVersion,
+    historyCount: manifest.historyCount,
+    futureCount: manifest.futureCount,
   });
 
   const ids = new Set<string>();
   const groups = new Map<string, number>();
+  const symbolCounts = new Map<string, number>();
+  const sourceTimes = new Map<string, number[]>();
   const challengeHash = createHash("sha256");
   const hashStream = createReadStream(challengePath);
   for await (const chunk of hashStream) challengeHash.update(chunk);
@@ -53,8 +81,14 @@ async function main() {
     }
     if (ids.has(challenge.id)) throw new Error(`Duplicate challenge id: ${challenge.id}`);
     ids.add(challenge.id);
-    const group = `${challenge.privateSource.interval}|${challenge.correctSide}`;
+    const group = `${challenge.privateSource.interval}|${challenge.correctSide}|${challenge.setupType}`;
     groups.set(group, (groups.get(group) ?? 0) + 1);
+    const symbol = challenge.privateSource.symbol;
+    symbolCounts.set(symbol, (symbolCounts.get(symbol) ?? 0) + 1);
+    const sourceKey = `${symbol}|${challenge.privateSource.interval}`;
+    const times = sourceTimes.get(sourceKey) ?? [];
+    times.push(challenge.privateSource.openTimeMs);
+    sourceTimes.set(sourceKey, times);
     count += 1;
   }
 
@@ -63,11 +97,19 @@ async function main() {
   }
   const actualHash = challengeHash.digest("hex");
   if (actualHash !== manifest.outputSha256) throw new Error("Challenge file checksum does not match manifest.");
-  for (const interval of DATASET_INTERVALS) {
-    for (const side of ["BUY", "SELL"] as const) {
-      const countForGroup = groups.get(`${interval}|${side}`) ?? 0;
-      if (countForGroup !== 625) {
-        throw new Error(`${interval}/${side} contains ${countForGroup} challenges instead of 625.`);
+  for (const [group, expected] of Object.entries(EXPECTED_GROUPS)) {
+    const actual = groups.get(group) ?? 0;
+    if (actual !== expected) throw new Error(`${group} contains ${actual} challenges instead of ${expected}.`);
+  }
+  for (const [symbol, symbolCount] of symbolCounts) {
+    if (symbolCount > 300) throw new Error(`${symbol} exceeds the 300 challenge limit.`);
+  }
+  for (const [sourceKey, times] of sourceTimes) {
+    const interval = sourceKey.split("|")[1] as keyof typeof INTERVAL_MS;
+    times.sort((left, right) => left - right);
+    for (let index = 1; index < times.length; index += 1) {
+      if (times[index] - times[index - 1] < INTERVAL_MS[interval] * 30) {
+        throw new Error(`${sourceKey} contains overlapping selected windows.`);
       }
     }
   }
@@ -79,6 +121,7 @@ async function main() {
       uniqueIds: ids.size,
       sha256: actualHash,
       groups: Object.fromEntries([...groups].sort()),
+      symbols: Object.fromEntries([...symbolCounts].sort()),
     }),
   );
 }

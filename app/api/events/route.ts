@@ -5,6 +5,7 @@ const ALLOWED_EVENTS = new Set([
   "next_swipe",
   "analysis_mode_used",
   "explanation_viewed",
+  "challenge_not_clear",
 ]);
 
 export async function POST(request: Request) {

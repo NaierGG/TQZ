@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import {
   DIFFICULTIES,
   emptyStats,
+  positionPnlPct,
   levelForXp,
   weekStartUtc,
   xpForCorrect,
@@ -16,17 +17,15 @@ import {
   type PlayerProfile,
   type PlayerStats,
   type Side,
+  type SetupType,
 } from "../lib/game";
 import { buildChartAnnotation, buildChartExplanation } from "../lib/chart-annotation";
 import {
-  adaptiveDifficulty,
   advanceLearningPhase,
   LEARNING_DAY_MS,
   learningProgress,
-  measurementTarget,
 } from "../lib/learning";
 import {
-  DATASET_INTERVALS,
   validateChallengeImport,
   validateDatasetDescriptor,
   type ChallengeDatasetDescriptor,
@@ -58,6 +57,11 @@ type ChallengeRow = {
   difficulty: Difficulty;
   barrier_pct: number;
   hit_index: number;
+  setup_type: SetupType | null;
+  atr_pct: number | null;
+  market_move_pct: number | null;
+  clarity_score: number | null;
+  rule_version: string | null;
 };
 
 type LearningRow = {
@@ -252,6 +256,9 @@ export async function ensureGameDatabase() {
         cutoff_month TEXT NOT NULL,
         allowlist_json TEXT NOT NULL,
         manifest_sha256 TEXT NOT NULL,
+        rule_version TEXT,
+        history_count INTEGER,
+        future_count INTEGER,
         created_at INTEGER NOT NULL,
         activated_at INTEGER
       )`),
@@ -263,7 +270,12 @@ export async function ensureGameDatabase() {
         correct_side TEXT NOT NULL,
         difficulty TEXT NOT NULL,
         barrier_pct REAL NOT NULL,
-        hit_index INTEGER NOT NULL
+        hit_index INTEGER NOT NULL,
+        setup_type TEXT,
+        atr_pct REAL,
+        market_move_pct REAL,
+        clarity_score REAL,
+        rule_version TEXT
       )`),
       db.prepare(`CREATE TABLE IF NOT EXISTS challenge_sources (
         challenge_id TEXT PRIMARY KEY,
@@ -349,6 +361,25 @@ export async function ensureGameDatabase() {
     if (!learningColumns.results.some((column) => column.name === "next_unlock_at")) {
       await db.prepare("ALTER TABLE learning_progress ADD COLUMN next_unlock_at INTEGER").run();
     }
+    const datasetColumns = await db.prepare("PRAGMA table_info(challenge_datasets)").all<{ name: string }>();
+    for (const [name, sql] of [
+      ["rule_version", "ALTER TABLE challenge_datasets ADD COLUMN rule_version TEXT"],
+      ["history_count", "ALTER TABLE challenge_datasets ADD COLUMN history_count INTEGER"],
+      ["future_count", "ALTER TABLE challenge_datasets ADD COLUMN future_count INTEGER"],
+    ] as const) {
+      if (!datasetColumns.results.some((column) => column.name === name)) await db.prepare(sql).run();
+    }
+    const challengeColumns = await db.prepare("PRAGMA table_info(challenges)").all<{ name: string }>();
+    for (const [name, sql] of [
+      ["setup_type", "ALTER TABLE challenges ADD COLUMN setup_type TEXT"],
+      ["atr_pct", "ALTER TABLE challenges ADD COLUMN atr_pct REAL"],
+      ["market_move_pct", "ALTER TABLE challenges ADD COLUMN market_move_pct REAL"],
+      ["clarity_score", "ALTER TABLE challenges ADD COLUMN clarity_score REAL"],
+      ["rule_version", "ALTER TABLE challenges ADD COLUMN rule_version TEXT"],
+    ] as const) {
+      if (!challengeColumns.results.some((column) => column.name === name)) await db.prepare(sql).run();
+    }
+    await db.prepare("CREATE INDEX IF NOT EXISTS challenges_dataset_setup_idx ON challenges(dataset_id, setup_type)").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS attempts_learning_idx ON attempts(user_id, learning_phase, learning_slot)").run();
   })().catch((error) => {
     schemaPromise = null;
@@ -619,10 +650,6 @@ export async function updateLearningFeedback(
   return getLearningState(actorId);
 }
 
-function coachingPhase(phase: LearningPhase) {
-  return phase === "TRAINING" || phase === "FREEPLAY";
-}
-
 async function advanceProgress(actorId: string, phase: LearningPhase, slot: number, outcome: Outcome) {
   const row = await getLearningRow(actorId);
   if (!row || row.phase !== phase || Number(row.phase_index) !== slot) {
@@ -681,22 +708,34 @@ function resultForAttempt(
   learning: LearningProgress,
 ): ChallengeResult {
   const visible = JSON.parse(String(row.visible_json));
-  const annotation = coachingPhase(row.learning_phase as LearningPhase)
-    ? buildChartAnnotation(visible)
+  const setupType = row.setup_type as SetupType | null;
+  const marketMovePct = row.market_move_pct === null || row.market_move_pct === undefined
+    ? undefined
+    : Number(row.market_move_pct);
+  const correctSide = row.correct_side as "BUY" | "SELL";
+  const annotation = setupType
+    ? buildChartAnnotation(visible, setupType, correctSide)
     : undefined;
+  const pnlPct = choice === "TIMEOUT"
+    ? null
+    : marketMovePct === undefined
+      ? outcome === "CORRECT" ? Number(row.barrier_pct) : -Number(row.barrier_pct)
+      : positionPnlPct(choice, marketMovePct);
   return {
     future: JSON.parse(String(row.future_json)),
     annotation,
     explanation: annotation
-      ? buildChartExplanation(visible, annotation, row.correct_side as "BUY" | "SELL")
+      ? buildChartExplanation(visible, annotation, correctSide, marketMovePct)
       : undefined,
     learning,
-    correctSide: row.correct_side as "BUY" | "SELL",
+    setupType: setupType || undefined,
+    marketMovePct,
+    correctSide,
     choice,
     outcome,
-    hitIndex: Number(row.hit_index),
-    barrierPct: Number(row.barrier_pct),
-    pnlPct: choice === "TIMEOUT" ? null : outcome === "CORRECT" ? Number(row.barrier_pct) : -Number(row.barrier_pct),
+    hitIndex: setupType ? undefined : Number(row.hit_index),
+    barrierPct: setupType ? undefined : Number(row.barrier_pct),
+    pnlPct,
     difficulty: row.difficulty as Difficulty,
     xpAwarded,
     streak,
@@ -708,7 +747,8 @@ async function resolveExpired(actorId: string) {
   const now = Date.now();
   const expired = await database()
     .prepare(
-      `SELECT a.*, c.visible_json, c.future_json, c.correct_side, c.barrier_pct, c.hit_index, c.difficulty
+      `SELECT a.*, c.visible_json, c.future_json, c.correct_side, c.barrier_pct, c.hit_index, c.difficulty,
+        c.setup_type, c.atr_pct, c.market_move_pct, c.clarity_score, c.rule_version
        FROM attempts a JOIN challenges c ON c.id = a.challenge_id
        WHERE a.user_id = ? AND a.status = 'STARTED' AND a.expires_at < ?`,
     )
@@ -722,7 +762,9 @@ async function resolveExpired(actorId: string) {
   for (const row of expired.results) {
     const phase = (row.learning_phase || "FREEPLAY") as LearningPhase;
     const slot = Number(row.learning_slot || 0);
-    const progress = await advanceProgress(actorId, phase, slot, "TIMEOUT");
+    const progress = phase === "FREEPLAY"
+      ? learningProgress("FREEPLAY", 0)
+      : await advanceProgress(actorId, phase, slot, "TIMEOUT");
     const result = resultForAttempt(row, "TIMEOUT", "TIMEOUT", 0, Number(profile?.total_xp || 0), 0, progress);
     await database()
       .prepare(
@@ -739,11 +781,7 @@ async function resolveExpired(actorId: string) {
 export async function prepareChallenge(actor: Actor) {
   await resolveExpired(actor.id);
   const db = database();
-  const program = await getLearningRow(actor.id);
-  if (!program) throw new Error("Learning progress is unavailable.");
-  if (program.confidence_before === null) throw new Error("Complete the baseline check first.");
-  const currentProgress = progressForRow(program);
-  if (currentProgress.dayLocked) throw new Error("LEARNING_DAY_LOCKED");
+  const freeplay = learningProgress("FREEPLAY", 0);
   await db
     .prepare(
       "DELETE FROM attempts WHERE user_id = ? AND status = 'PREPARED' AND prepared_at < ?",
@@ -763,49 +801,25 @@ export async function prepareChallenge(actor: Actor) {
     .first<ChallengeRow & { token: string; learning_phase: LearningPhase | null; learning_slot: number | null }>();
 
   if (existing) {
-    const phase = (existing.learning_phase || program.phase) as LearningPhase;
-    const slot = Number(existing.learning_slot ?? program.phase_index);
     return {
       token: existing.token,
       candles: JSON.parse(existing.visible_json),
       durationMs: 5000,
-      learning: learningProgress(phase, slot, {
-        startedAt: program.started_at,
-        nextUnlockAt: program.next_unlock_at,
-      }),
+      learning: freeplay,
     };
   }
 
-  const profile = await db
-    .prepare("SELECT skill_band FROM profiles WHERE id = ?")
-    .bind(actor.id)
-    .first<{ skill_band: Difficulty }>();
-  const measurement = program.phase === "DIAGNOSTIC" || program.phase === "ASSESSMENT"
-    ? measurementTarget(actor.id, program.phase, Number(program.phase_index))
-    : null;
-  const targetDifficulty = measurement?.difficulty
-    || adaptiveDifficulty(profile?.skill_band || "NORMAL", Math.random());
-  const challenge = measurement
-    ? await db
-      .prepare(
-        `SELECT c.* FROM challenges c
-         JOIN challenge_datasets d ON d.id = c.dataset_id AND d.status = 'ACTIVE'
-         WHERE c.difficulty = ? AND c.correct_side = ? AND NOT EXISTS (
-           SELECT 1 FROM attempts a WHERE a.user_id = ? AND a.challenge_id = c.id
-         ) ORDER BY RANDOM() LIMIT 1`,
-      )
-      .bind(measurement.difficulty, measurement.side, actor.id)
-      .first<ChallengeRow>()
-    : await db
-      .prepare(
-        `SELECT c.* FROM challenges c
-         JOIN challenge_datasets d ON d.id = c.dataset_id AND d.status = 'ACTIVE'
-         WHERE c.difficulty = ? AND NOT EXISTS (
-           SELECT 1 FROM attempts a WHERE a.user_id = ? AND a.challenge_id = c.id
-         ) ORDER BY RANDOM() LIMIT 1`,
-      )
-      .bind(targetDifficulty, actor.id)
-      .first<ChallengeRow>();
+  const setupType: SetupType = Math.random() < 0.8 ? "CONTINUATION" : "REVERSAL";
+  const challenge = await db
+    .prepare(
+      `SELECT c.* FROM challenges c
+       JOIN challenge_datasets d ON d.id = c.dataset_id AND d.status = 'ACTIVE'
+       WHERE c.setup_type = ? AND NOT EXISTS (
+         SELECT 1 FROM attempts a WHERE a.user_id = ? AND a.challenge_id = c.id
+       ) ORDER BY RANDOM() LIMIT 1`,
+    )
+    .bind(setupType, actor.id)
+    .first<ChallengeRow>();
   const selected =
     challenge ||
     (await db
@@ -830,8 +844,8 @@ export async function prepareChallenge(actor: Actor) {
       selected.id,
       Date.now(),
       selected.difficulty,
-      program.phase,
-      Number(program.phase_index),
+      "FREEPLAY",
+      0,
     )
     .run();
 
@@ -839,7 +853,7 @@ export async function prepareChallenge(actor: Actor) {
     token,
     candles: JSON.parse(selected.visible_json),
     durationMs: 5000,
-    learning: currentProgress,
+    learning: freeplay,
   };
 }
 
@@ -871,7 +885,8 @@ export async function answerChallenge(actor: Actor, attemptId: string, choice: S
   const db = database();
   const row = await db
     .prepare(
-      `SELECT a.*, c.visible_json, c.future_json, c.correct_side, c.barrier_pct, c.hit_index, c.difficulty
+      `SELECT a.*, c.visible_json, c.future_json, c.correct_side, c.barrier_pct, c.hit_index, c.difficulty,
+        c.setup_type, c.atr_pct, c.market_move_pct, c.clarity_score, c.rule_version
        FROM attempts a JOIN challenges c ON c.id = a.challenge_id
        WHERE a.id = ? AND a.user_id = ?`,
     )
@@ -923,7 +938,9 @@ export async function answerChallenge(actor: Actor, attemptId: string, choice: S
   const totalXp = Number(profile?.total_xp || 0) + xp;
   const phase = (row.learning_phase || "FREEPLAY") as LearningPhase;
   const slot = Number(row.learning_slot || 0);
-  const progress = await advanceProgress(actor.id, phase, slot, outcome);
+  const progress = phase === "FREEPLAY"
+    ? learningProgress("FREEPLAY", 0)
+    : await advanceProgress(actor.id, phase, slot, outcome);
   const result = resultForAttempt(row, effectiveChoice, outcome, nextStreak, totalXp, xp, progress);
   const resultJson = JSON.stringify(result);
   const monday = weekStartUtc();
@@ -948,10 +965,6 @@ export async function answerChallenge(actor: Actor, attemptId: string, choice: S
       )
       .bind(actor.id, monday, xp),
   ]);
-  if (progress.phase === "FREEPLAY") {
-    result.learningReport = await getLearningReport(actor.id);
-    await db.prepare("UPDATE attempts SET result_json = ? WHERE id = ?").bind(JSON.stringify(result), attemptId).run();
-  }
   await trackEvent(actor.id, effectiveChoice === "TIMEOUT" ? "timeout" : "choice_submitted", {
     attemptId,
     choice: effectiveChoice,
@@ -1021,7 +1034,8 @@ export async function importChallengeBatch(
   const db = database();
   const existing = await db
     .prepare(
-      `SELECT status, expected_count, cutoff_month, allowlist_json, manifest_sha256
+      `SELECT status, expected_count, cutoff_month, allowlist_json, manifest_sha256,
+        rule_version, history_count, future_count
        FROM challenge_datasets WHERE id = ?`,
     )
     .bind(dataset.id)
@@ -1031,13 +1045,19 @@ export async function importChallengeBatch(
       cutoff_month: string;
       allowlist_json: string;
       manifest_sha256: string;
+      rule_version: string | null;
+      history_count: number | null;
+      future_count: number | null;
     }>();
   if (existing) {
     const descriptorMatches =
       existing.expected_count === dataset.expectedCount
       && existing.cutoff_month === dataset.cutoffMonth
       && existing.allowlist_json === JSON.stringify(dataset.allowlist)
-      && existing.manifest_sha256 === dataset.manifestSha256;
+      && existing.manifest_sha256 === dataset.manifestSha256
+      && existing.rule_version === dataset.ruleVersion
+      && existing.history_count === dataset.historyCount
+      && existing.future_count === dataset.futureCount;
     if (existing.status !== "IMPORTING" || !descriptorMatches) {
       throw new Error("Dataset is not available for import.");
     }
@@ -1058,8 +1078,9 @@ export async function importChallengeBatch(
     db
       .prepare(
         `INSERT OR IGNORE INTO challenge_datasets
-        (id, status, expected_count, cutoff_month, allowlist_json, manifest_sha256, created_at)
-        VALUES (?, 'IMPORTING', ?, ?, ?, ?, ?)`,
+        (id, status, expected_count, cutoff_month, allowlist_json, manifest_sha256,
+         rule_version, history_count, future_count, created_at)
+        VALUES (?, 'IMPORTING', ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         dataset.id,
@@ -1067,6 +1088,9 @@ export async function importChallengeBatch(
         dataset.cutoffMonth,
         JSON.stringify(dataset.allowlist),
         dataset.manifestSha256,
+        dataset.ruleVersion,
+        dataset.historyCount,
+        dataset.futureCount,
         Date.now(),
       ),
   ];
@@ -1075,15 +1099,21 @@ export async function importChallengeBatch(
       db
         .prepare(
           `INSERT INTO challenges
-          (id, dataset_id, visible_json, future_json, correct_side, difficulty, barrier_pct, hit_index)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          (id, dataset_id, visible_json, future_json, correct_side, difficulty, barrier_pct, hit_index,
+           setup_type, atr_pct, market_move_pct, clarity_score, rule_version)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             visible_json = excluded.visible_json,
             future_json = excluded.future_json,
             correct_side = excluded.correct_side,
             difficulty = excluded.difficulty,
             barrier_pct = excluded.barrier_pct,
-            hit_index = excluded.hit_index`,
+            hit_index = excluded.hit_index,
+            setup_type = excluded.setup_type,
+            atr_pct = excluded.atr_pct,
+            market_move_pct = excluded.market_move_pct,
+            clarity_score = excluded.clarity_score,
+            rule_version = excluded.rule_version`,
         )
         .bind(
           challenge.id,
@@ -1092,8 +1122,13 @@ export async function importChallengeBatch(
           JSON.stringify(challenge.future),
           challenge.correctSide,
           challenge.difficulty,
-          challenge.barrierPct,
-          challenge.hitIndex,
+          challenge.atrPct,
+          9,
+          challenge.setupType,
+          challenge.atrPct,
+          challenge.marketMovePct,
+          challenge.clarityScore,
+          challenge.ruleVersion,
         ),
       db.prepare("DELETE FROM challenge_source_files WHERE challenge_id = ?").bind(challenge.id),
       db
@@ -1163,12 +1198,12 @@ export async function activateChallengeDataset(datasetId: string) {
   }
   const groups = await db
     .prepare(
-      `SELECT s.interval, c.correct_side, COUNT(*) AS count
+      `SELECT s.interval, c.correct_side, c.setup_type, COUNT(*) AS count
        FROM challenges c JOIN challenge_sources s ON s.challenge_id = c.id
-       WHERE c.dataset_id = ? GROUP BY s.interval, c.correct_side`,
+       WHERE c.dataset_id = ? GROUP BY s.interval, c.correct_side, c.setup_type`,
     )
     .bind(datasetId)
-    .all<{ interval: string; correct_side: string; count: number }>();
+    .all<{ interval: string; correct_side: string; setup_type: string; count: number }>();
   const sourceSymbols = await db
     .prepare(
       `SELECT DISTINCT s.symbol FROM challenges c
@@ -1180,59 +1215,58 @@ export async function activateChallengeDataset(datasetId: string) {
   if (sourceSymbols.results.some(({ symbol }) => !allowlist.includes(symbol))) {
     throw new Error("Dataset contains a source outside its fixed allowlist.");
   }
-  const expectedPerGroup = expectedCount / (DATASET_INTERVALS.length * 2);
-  for (const interval of DATASET_INTERVALS) {
-    for (const side of ["BUY", "SELL"]) {
-      const group = groups.results.find(
-        (item) => item.interval === interval && item.correct_side === side,
-      );
-      if (Number(group?.count || 0) !== expectedPerGroup) {
-        throw new Error(`Dataset balance check failed for ${interval} ${side}.`);
-      }
+  const expectedGroups: Record<string, number> = {
+    "15m|BUY|CONTINUATION": 700, "15m|SELL|CONTINUATION": 700,
+    "15m|BUY|REVERSAL": 175, "15m|SELL|REVERSAL": 175,
+    "1h|BUY|CONTINUATION": 700, "1h|SELL|CONTINUATION": 700,
+    "1h|BUY|REVERSAL": 175, "1h|SELL|REVERSAL": 175,
+    "4h|BUY|CONTINUATION": 500, "4h|SELL|CONTINUATION": 500,
+    "4h|BUY|REVERSAL": 125, "4h|SELL|REVERSAL": 125,
+    "1d|BUY|CONTINUATION": 100, "1d|SELL|CONTINUATION": 100,
+    "1d|BUY|REVERSAL": 25, "1d|SELL|REVERSAL": 25,
+  };
+  for (const [key, expected] of Object.entries(expectedGroups)) {
+    const [interval, side, setupType] = key.split("|");
+    const group = groups.results.find((item) => (
+      item.interval === interval && item.correct_side === side && item.setup_type === setupType
+    ));
+    if (Number(group?.count || 0) !== expected) {
+      throw new Error(`Dataset balance check failed for ${key}.`);
     }
+  }
+  const intervalMs = { "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 } as const;
+  const sourceRows = await db
+    .prepare(
+      `SELECT s.symbol, s.interval, s.open_time_ms FROM challenges c
+       JOIN challenge_sources s ON s.challenge_id = c.id
+       WHERE c.dataset_id = ? ORDER BY s.symbol, s.interval, s.open_time_ms`,
+    )
+    .bind(datasetId)
+    .all<{ symbol: string; interval: keyof typeof intervalMs; open_time_ms: number }>();
+  const symbolCounts = new Map<string, number>();
+  const lastSourceTime = new Map<string, number>();
+  for (const source of sourceRows.results) {
+    symbolCounts.set(source.symbol, (symbolCounts.get(source.symbol) || 0) + 1);
+    if ((symbolCounts.get(source.symbol) || 0) > 300) throw new Error("Dataset symbol limit exceeded.");
+    const key = `${source.symbol}|${source.interval}`;
+    const previous = lastSourceTime.get(key);
+    if (previous !== undefined && source.open_time_ms - previous < intervalMs[source.interval] * 30) {
+      throw new Error("Dataset source windows overlap.");
+    }
+    lastSourceTime.set(key, source.open_time_ms);
   }
 
   const now = Date.now();
   await db.batch([
     db
       .prepare(
-        `DELETE FROM attempts WHERE challenge_id IN
+        `UPDATE attempts SET status = 'CANCELLED', resolved_at = ?
+         WHERE status IN ('PREPARED', 'STARTED') AND challenge_id IN
          (SELECT id FROM challenges WHERE dataset_id != ?)`,
       )
-      .bind(datasetId),
-    db.prepare("DELETE FROM weekly_scores"),
-    db.prepare("DELETE FROM analytics_events"),
-    db.prepare("DELETE FROM beta_access_failures"),
-    db.prepare("DELETE FROM profiles WHERE id LIKE 'demo-%'"),
+      .bind(now, datasetId),
     db
-      .prepare(
-        `UPDATE profiles SET total_xp = 0, current_streak = 0, longest_streak = 0
-         WHERE id NOT LIKE 'demo-%'`,
-      ),
-    db.prepare(
-      `UPDATE learning_progress SET phase = 'DIAGNOSTIC', phase_index = 0,
-       diagnostic_correct = 0, diagnostic_timeouts = 0,
-       training_correct = 0, training_timeouts = 0,
-       assessment_correct = 0, assessment_timeouts = 0,
-       confidence_before = NULL, confidence_after = NULL,
-       explanation_helpfulness = NULL, feedback_text = NULL,
-       next_unlock_at = NULL, completed_at = NULL, updated_at = ?`,
-    ).bind(now),
-    db
-      .prepare(
-        `DELETE FROM challenge_source_files WHERE challenge_id IN
-         (SELECT id FROM challenges WHERE dataset_id != ?)`,
-      )
-      .bind(datasetId),
-    db
-      .prepare(
-        `DELETE FROM challenge_sources WHERE challenge_id IN
-         (SELECT id FROM challenges WHERE dataset_id != ?)`,
-      )
-      .bind(datasetId),
-    db.prepare("DELETE FROM challenges WHERE dataset_id != ?").bind(datasetId),
-    db
-      .prepare("UPDATE challenge_datasets SET status = 'RETIRED' WHERE id != ?")
+      .prepare("UPDATE challenge_datasets SET status = 'RETIRED' WHERE id != ? AND status = 'ACTIVE'")
       .bind(datasetId),
     db
       .prepare(

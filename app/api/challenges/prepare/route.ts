@@ -10,7 +10,7 @@ export async function POST(request: Request) {
     const message = error instanceof Error ? error.message : "Unable to prepare chart.";
     return Response.json(
       { error: message },
-      { status: message === "BETA_ACCESS_REQUIRED" ? 403 : message === "LEARNING_DAY_LOCKED" ? 423 : 500 },
+      { status: message === "BETA_ACCESS_REQUIRED" ? 403 : 500 },
     );
   }
 }

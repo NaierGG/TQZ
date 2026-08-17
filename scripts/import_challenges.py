@@ -51,6 +51,9 @@ def main() -> None:
         "cutoffMonth": manifest["cutoffMonth"],
         "allowlist": manifest["allowlist"],
         "manifestSha256": manifest_sha,
+        "ruleVersion": manifest["ruleVersion"],
+        "historyCount": manifest["historyCount"],
+        "futureCount": manifest["futureCount"],
     }
     batch = []
     batch_number = 0

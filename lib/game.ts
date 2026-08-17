@@ -3,6 +3,7 @@ export type TradeSide = Exclude<Side, "TIMEOUT">;
 export type Difficulty = "EASY" | "NORMAL" | "HARD" | "INSANE";
 export type Outcome = "CORRECT" | "WRONG" | "TIMEOUT";
 export type LearningPhase = "DIAGNOSTIC" | "TRAINING" | "ASSESSMENT" | "FREEPLAY";
+export type SetupType = "CONTINUATION" | "REVERSAL";
 
 export type NormalizedCandle = {
   i: number;
@@ -14,7 +15,12 @@ export type NormalizedCandle = {
 
 export type ChartZoneAnnotation = {
   kind: "ZONE";
-  label: "RANGE" | "RESISTANCE" | "SUPPORT";
+  label:
+    | "SUPPORT REVERSAL"
+    | "RESISTANCE REVERSAL"
+    | "RANGE"
+    | "RESISTANCE"
+    | "SUPPORT";
   startIndex: number;
   endIndex: number;
   low: number;
@@ -91,11 +97,13 @@ export type ChallengeResult = {
   explanation?: ChartExplanation;
   learning: LearningProgress;
   learningReport?: LearningReport;
+  setupType?: SetupType;
+  marketMovePct?: number;
   correctSide: TradeSide;
   choice: Side;
   outcome: Outcome;
-  hitIndex: number;
-  barrierPct: number;
+  hitIndex?: number;
+  barrierPct?: number;
   pnlPct: number | null;
   difficulty: Difficulty;
   xpAwarded: number;
@@ -157,6 +165,16 @@ export function xpForCorrect(difficulty: Difficulty, nextStreak: number) {
 
 export function levelForXp(totalXp: number) {
   return Math.floor(Math.max(totalXp, 0) / 1000) + 1;
+}
+
+export function finalCloseSide(entryClose: number, finalClose: number): TradeSide | null {
+  if (!Number.isFinite(entryClose) || !Number.isFinite(finalClose) || finalClose === entryClose) return null;
+  return finalClose > entryClose ? "BUY" : "SELL";
+}
+
+export function positionPnlPct(choice: Side, marketMovePct: number) {
+  if (choice === "TIMEOUT" || !Number.isFinite(marketMovePct)) return null;
+  return Number(((choice === "BUY" ? 1 : -1) * marketMovePct).toFixed(5));
 }
 
 export function emptyStats(): PlayerStats {

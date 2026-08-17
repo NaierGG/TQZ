@@ -14,10 +14,13 @@ type Props = {
   futureCount: number;
   interactive: boolean;
   showBarriers: boolean;
+  showOutcome: boolean;
   showAnnotation: boolean;
   annotation?: ChartAnnotation;
   barrierPct?: number;
   hitIndex?: number;
+  marketMovePct?: number;
+  onReady: () => void;
   onAnalysisModeChange: (active: boolean) => void;
 };
 
@@ -27,10 +30,13 @@ export function CandleChart({
   futureCount,
   interactive,
   showBarriers,
+  showOutcome,
   showAnnotation,
   annotation,
   barrierPct = 0,
   hitIndex = -1,
+  marketMovePct,
+  onReady,
   onAnalysisModeChange,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -44,10 +50,13 @@ export function CandleChart({
     futureCount,
     interactive,
     showBarriers,
+    showOutcome,
     showAnnotation,
     annotation,
     barrierPct,
     hitIndex,
+    marketMovePct,
+    onReady,
   });
   const cutlineRight = useMemo(
     () => chartCutlineRight(historyCount, futureCount),
@@ -70,11 +79,14 @@ export function CandleChart({
         latest.futureCount,
         latest.interactive,
         latest.showBarriers,
+        latest.showOutcome,
         latest.showAnnotation,
         latest.annotation,
         latest.barrierPct,
         latest.hitIndex,
+        latest.marketMovePct,
       );
+      requestAnimationFrame(() => latest.onReady());
     });
     return () => {
       cancelled = true;
@@ -91,10 +103,13 @@ export function CandleChart({
       futureCount,
       interactive,
       showBarriers,
+      showOutcome,
       showAnnotation,
       annotation,
       barrierPct,
       hitIndex,
+      marketMovePct,
+      onReady,
     };
     chartRef.current?.update(
       candles,
@@ -102,21 +117,27 @@ export function CandleChart({
       futureCount,
       interactive,
       showBarriers,
+      showOutcome,
       showAnnotation,
       annotation,
       barrierPct,
       hitIndex,
+      marketMovePct,
     );
+    requestAnimationFrame(() => onReady());
   }, [
     candles,
     historyCount,
     futureCount,
     interactive,
     showBarriers,
+    showOutcome,
     showAnnotation,
     annotation,
     barrierPct,
     hitIndex,
+    marketMovePct,
+    onReady,
   ]);
 
   function beginLongPress(event: React.PointerEvent<HTMLDivElement>) {
@@ -146,7 +167,7 @@ export function CandleChart({
   return (
     <div
       className={`chart-shell ${interactive ? "is-interactive" : ""} ${
-        !showBarriers && !showAnnotation ? "can-analyze" : ""
+        !showBarriers && !showOutcome && !showAnnotation ? "can-analyze" : ""
       }`}
       onPointerDown={beginLongPress}
       onPointerUp={finishPointer}
@@ -157,10 +178,10 @@ export function CandleChart({
       <div className="chart-cutline" aria-hidden="true">
         <span />
       </div>
-      {!interactive && !showBarriers && !showAnnotation ? (
+      {!interactive && !showBarriers && !showOutcome && !showAnnotation ? (
         <div className="chart-hold-hint">HOLD TO ANALYZE</div>
       ) : null}
-      {interactive && !showBarriers && !showAnnotation ? (
+      {interactive && !showBarriers && !showOutcome && !showAnnotation ? (
         <div className="analysis-badge"><span /> ANALYSIS</div>
       ) : null}
     </div>
@@ -173,6 +194,7 @@ async function buildChart(container: HTMLDivElement) {
     CandlestickSeries,
     ColorType,
     CrosshairMode,
+    createSeriesMarkers,
     LineStyle,
   } = await import("lightweight-charts");
 
@@ -216,6 +238,7 @@ async function buildChart(container: HTMLDivElement) {
     priceLineVisible: false,
     lastValueVisible: false,
   });
+  const outcomeMarkers = createSeriesMarkers(series, []);
   let priceLines: Array<{ remove: () => void }> = [];
   let annotationFrame = 0;
   let latestAnnotation: ChartAnnotation | undefined;
@@ -294,10 +317,12 @@ async function buildChart(container: HTMLDivElement) {
       futureCount: number,
       interactive: boolean,
       showBarriers: boolean,
+      showOutcome: boolean,
       showAnnotation: boolean,
       annotation: ChartAnnotation | undefined,
       barrierPct: number,
       hitIndex: number,
+      marketMovePct: number | undefined,
     ) {
       series.setData(
         nextCandles.map((candle) => ({
@@ -327,6 +352,7 @@ async function buildChart(container: HTMLDivElement) {
       drawAnnotation();
       priceLines.forEach((line) => line.remove());
       priceLines = [];
+      outcomeMarkers.setMarkers([]);
       if (showBarriers) {
         const target = series.createPriceLine({
           price: 100 + barrierPct,
@@ -362,6 +388,37 @@ async function buildChart(container: HTMLDivElement) {
             });
             priceLines.push({ remove: () => series.removePriceLine(hit) });
           }
+        }
+      }
+      if (showOutcome) {
+        const entry = series.createPriceLine({
+          price: 100,
+          color: "rgba(255,255,255,.28)",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: false,
+          title: "",
+        });
+        priceLines.push({ remove: () => series.removePriceLine(entry) });
+        if (nextCandles.length >= historyCount + futureCount && Number.isFinite(marketMovePct)) {
+          const finalCandle = nextCandles.at(-1)!;
+          const finish = series.createPriceLine({
+            price: 100 + Number(marketMovePct),
+            color: "rgba(255,255,255,.82)",
+            lineWidth: 2,
+            lineStyle: LineStyle.Solid,
+            axisLabelVisible: false,
+            title: "CLOSE",
+          });
+          priceLines.push({ remove: () => series.removePriceLine(finish) });
+          outcomeMarkers.setMarkers([{
+            time: (finalCandle.i + 1) as import("lightweight-charts").UTCTimestamp,
+            position: "inBar",
+            color: "#ffffff",
+            shape: "circle",
+            text: "CLOSE",
+            size: 1,
+          }]);
         }
       }
     },

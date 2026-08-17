@@ -22,9 +22,15 @@ export const challenges = sqliteTable(
     difficulty: text("difficulty").notNull(),
     barrierPct: real("barrier_pct").notNull(),
     hitIndex: integer("hit_index").notNull(),
+    setupType: text("setup_type"),
+    atrPct: real("atr_pct"),
+    marketMovePct: real("market_move_pct"),
+    clarityScore: real("clarity_score"),
+    ruleVersion: text("rule_version"),
   },
   (table) => [
     index("challenges_dataset_difficulty_idx").on(table.datasetId, table.difficulty),
+    index("challenges_dataset_setup_idx").on(table.datasetId, table.setupType),
   ],
 );
 
@@ -35,6 +41,9 @@ export const challengeDatasets = sqliteTable("challenge_datasets", {
   cutoffMonth: text("cutoff_month").notNull(),
   allowlistJson: text("allowlist_json").notNull(),
   manifestSha256: text("manifest_sha256").notNull(),
+  ruleVersion: text("rule_version"),
+  historyCount: integer("history_count"),
+  futureCount: integer("future_count"),
   createdAt: integer("created_at").notNull(),
   activatedAt: integer("activated_at"),
 });

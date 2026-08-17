@@ -1,8 +1,10 @@
 # Tqz
 
-Tqz is a mobile-first PWA that turns anonymous candlestick windows into five-second BUY-or-SELL challenges. The browser receives only normalized OHLC indices; symbol, exchange, timeframe, date, raw price, and future candles stay server-side until the call is locked.
+Tqz is a mobile-first PWA that turns anonymous historical candlestick windows into five-second BUY-or-SELL Reels. The normal view shows 30 normalized past candles; holding for 250 ms opens the full 80-candle analysis view. After a call is locked, 10 future candles reveal over one second and the tenth close determines the result.
 
-The closed beta uses a matched seven-day learning program: Day 1 includes 10 uncoached diagnostic calls and 5 coached calls, Days 2–6 unlock 5 coached calls per day, and Day 7 unlocks the 10-call assessment before freeplay. Explanations separate the visible setup from the barrier outcome so neutral structures are not presented as directional guarantees. Production access is protected by a shared invite code and a signed 30-day cookie; ChatGPT sign-in remains optional for preserving a guest profile across devices.
+The active bank is built from real Binance Spot USDT history. Every accepted challenge has a final move of at least 1.25 ATR, seven or more future closes in the result direction, directional efficiency of at least 0.40, and no adverse wick beyond 0.75 ATR. The mix is fixed at 80% trend continuation and 20% support/resistance reversal. Symbol, exchange, timeframe, date, raw price, setup type, answer, and future candles never appear before the answer is scored.
+
+Closed-beta access uses a shared invite code and a signed 30-day cookie. Once admitted, players enter infinite FREEPLAY immediately; previous learning-program records remain stored for historical continuity but no survey or daily lock gates play.
 
 ## Local development
 
@@ -11,9 +13,9 @@ npm install
 npm run dev
 ```
 
-Product state and the active historical challenge dataset are stored in D1, while the service worker caches only the application shell. A blank local database reports that real market challenges are being prepared until a generated dataset is imported.
+Product state and the active historical dataset are stored in D1. The service worker caches only the application shell. A blank local database reports that real market challenges are being prepared until a generated dataset is imported. Local previews use `TQZ-LOCAL-BETA`.
 
-Local previews use `TQZ-LOCAL-BETA`. Hosted deployments require `BETA_INVITE_CODE_HASH`, `BETA_ACCESS_SECRET`, and `BETA_REPORT_TOKEN` in Sites runtime settings. The invite code itself is never committed. The aggregate, non-identifying beta report is available from `/api/internal/beta/report` with the report bearer token.
+Hosted deployments require `BETA_INVITE_CODE_HASH`, `BETA_ACCESS_SECRET`, and `BETA_REPORT_TOKEN` in Sites runtime settings. The invite code itself is never committed.
 
 ## Quality checks
 
@@ -24,26 +26,24 @@ npm run lint
 
 ## Historical challenge generation
 
-Download and checksum-verify the Binance Spot monthly kline archives, then generate the balanced challenge bank:
+The v2 generator reuses checksum-verified Binance monthly archives and never relaxes a bucket when strict candidates are insufficient:
 
 ```bash
-python scripts/download_binance_data.py outputs/binance --start 2020-01 --top-assets 25
-python scripts/generate_challenges.py outputs/binance outputs/challenges.jsonl \
-  --download-manifest outputs/binance/download-manifest.json --limit 5000
+python scripts/generate_challenges.py outputs/binance outputs/challenges-v2.jsonl \
+  --download-manifest outputs/binance/download-manifest.json
+
+npx tsx scripts/validate_challenges.ts \
+  outputs/challenges-v2.jsonl outputs/challenges-v2.manifest.json
 ```
 
-The downloader ranks active Spot USDT assets by median daily quote volume, verifies every official SHA-256 checksum, and records the fixed 25-symbol allowlist. The generator normalizes timestamp units, rejects gaps and invalid OHLC rows, computes Wilder ATR(14), removes ambiguous/no-hit windows, normalizes entry close to 100, assigns bootstrap difficulty, and balances the four intervals and BUY/SELL outcomes. Import is performed through the temporary protected dataset route; source metadata never appears in public challenge responses.
+The resulting `binance-spot-2026-07-v2` bank contains exactly 5,000 challenges: 4,000 continuation and 1,000 reversal setups, balanced BUY/SELL inside each interval and setup bucket. The manifest records rejection reasons, strict clarity metrics, source-symbol caps, and the output checksum.
 
-Before deployment, validate all 5,000 records with the same rules used by the import API:
-
-```bash
-npx tsx scripts/validate_challenges.ts outputs/challenges.jsonl outputs/challenges.manifest.json
-```
-
-Set a temporary `CHALLENGE_IMPORT_TOKEN` and `CHALLENGE_IMPORT_ENABLED=true` on the deployment, upload idempotent batches of 25, activate only after the server-side count and balance checks pass, then remove both values. The importer returns 404 unless the explicit enable flag is present:
+Import uses a temporary bearer secret and idempotent batches of at most 25. Activation validates count, bucket balance, per-symbol caps, source spacing, and checksums, retires the previous dataset, and cancels only unfinished old attempts. Completed attempts, XP, streaks, statistics, and historical datasets are preserved.
 
 ```bash
 python scripts/import_challenges.py https://example.com \
-  outputs/challenges.jsonl outputs/challenges.manifest.json \
+  outputs/challenges-v2.jsonl outputs/challenges-v2.manifest.json \
   --token "$CHALLENGE_IMPORT_TOKEN" --activate
 ```
+
+Remove `CHALLENGE_IMPORT_ENABLED` and `CHALLENGE_IMPORT_TOKEN` immediately after activation.
